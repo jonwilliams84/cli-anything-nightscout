@@ -4,6 +4,63 @@ All notable changes to `cli-anything-nightscout` are documented here.
 
 The project versions follow semver (MAJOR.MINOR.PATCH).
 
+## [2.20.0] — 2026-12-03
+
+- **New command: `report meals` — the per-meal post-prandial outcome report.**
+  The harness could already answer *how much* insulin went in (`report tdd`)
+  and *what glucose did overall* (`report summary` / `report tir`), but the
+  one question a meal actually asks — "this 45 g dinner: what did it do?" —
+  meant eyeballing `report logbook` event rows next to `report intraday`.
+  Nightscout stores carb-bearing treatments and 5-minute CGM readings; it
+  ships no report that joins them. `report meals` joins them:
+  - **Clustering** — carb-bearing treatments within `--max-cluster-minutes`
+    (default 30, *chained*, so meal → snack → top-up stays one event) are a
+    single eating event: the split carb-record + separate-bolus-record
+    pattern collapses together. Bolus insulin is summed over every
+    bolus-type record inside the cluster span, including a pre-bolus (up to
+    15 min before the first carb) and a post-meal correction inside the
+    cluster gap. A `Temp Basal` is a *rate*, never a dose — the same rule
+    `report tdd` enforces — and is never counted (`includes_basal: false`
+    in the totals).
+  - **Outcome per meal** over `--window-hours` (default 3 h, 0.25–24) after
+    the first carb: starting BG (mean of the ± lookback readings straddling
+    the first carb — one-sided windows miss the pre-meal anchor), peak +
+    minutes-to-peak, trough, ending BG (mean of the final 15 min, or the
+    honest substitute with an `end_basis` note), end-vs-start delta, and the
+    TIR/TBR/TAR band split over the in-window readings.
+  - **Honesty rails**: a meal with no CGM reading in its outcome window has
+    `glucose.found: false` and NO glucose numbers — a meal during a sensor
+    outage is unknown, not a clean 100% TIR. A meal whose window has not
+    fully elapsed is `meal_in_progress: true` and its "end" is the latest
+    reading seen, labelled as such. Sparse capture (under half the expected
+    5-minute readings) warns instead of quoting small-n percentages
+    confidently; undated carb records are counted and surfaced in
+    `warnings`, never silently dropped; carbs with no bolus record leave
+    `insulin_units: null` (with a warning) rather than inventing 0 U.
+  - **Window totals** average only the meals that actually have outcomes
+    and say how many did not (`meals_with_glucose`, `meals_in_progress`).
+  - All the usual report knobs: `--days`/`--from`/`--to`/`--tz`,
+    `--low/--high` band thresholds, `--units` (mmol output adds `*_mmol`
+    twins at the standard divisor), `--min-carbs` (records below 5 g are
+    not meals by default), `--limit` for the human table (JSON is never
+    cut). Run `report data-quality` first when capture looks thin.
+- Core additions in `core/meals.py`: `cluster_meals` (carb-chain grouping +
+  honest skip/absence warnings), `meal_outcome` (per-meal glucose outcome),
+  `build_meals` (payload assembly with totals, options echo and mmol
+  twins). Pure computation — the CLI fetches and passes the CGM +
+  treatment lists in, so every rule is unit-testable without a server.
+- Version literals bumped to 2.20.0 (CLI `VERSION`, export-envelope
+  version pins in tests).
+- Tests: **24 unit tests** (`TestMealsCore`: split-record joining, temp-basal
+  exclusion, chain vs new-meal gap, min-carbs filter, undated records,
+  carbs-without-bolus honesty, per-meal outcome numbers, no-CGM
+  `found: false`, in-progress end basis, sparse-capture warning,
+  payload shape, mmol twins; `TestMealsCommand`: JSON shape + fetcher
+  window bounds, human table, empty-window `found: false`, option
+  validation, mmol flag) plus **4 E2E tests** (`TestMealsE2E`: cluster +
+  outcome over seeded split-record meal, human table, the data-quality →
+  meals workflow, empty window).
+
 ## [2.19.0] — 2026-11-22
 
 - **New commands: `entries export` and `treatments export`** — the two

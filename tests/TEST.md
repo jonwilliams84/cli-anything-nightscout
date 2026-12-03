@@ -1029,3 +1029,28 @@ nightscout_cli.py: 88 % (entries/treatments export covered) · core/export_data.
 
 Full CI gate (pytest + `ruff check` + `ruff format --check` + `bandit -ll`)
 exits 0.
+
+### Test results — 2026-12-03 (v2.20.0 — per-meal outcome report, `report meals`)
+
+New coverage for the meal-analytics gap: `report tdd` answers *how much*
+insulin went in and `report summary` answers *what glucose did overall*,
+but the one question a meal asks — "this 45 g dinner: what did it do?" —
+required eyeballing `report logbook` event rows next to `report intraday`.
+`report meals` joins carb-bearing treatments (clustered into eating
+events) with the CGM curve over the hours that follow (`core/meals.py`:
+`cluster_meals`, `meal_outcome`, `build_meals`).
+
+| File | New tests | Scope |
+|------|-----------|-------|
+| `test_core.py` | **24** | `TestMealsCore` (16): split-record clustering — carb 45 g + Snack 20 g + post-meal Correction 0.6 U collapse into one 65 g meal with `insulin_units 3.6` and the Temp Basal rate excluded; a gap beyond `--max-cluster-minutes` starts a new meal while a chained 20/20/20 min sequence stays one event; `--min-carbs` filters carb corrections; undated carb records surface a warning instead of vanishing. `meal_outcome`: exact start/peak/trough/end/delta + band split over a rising synthetic curve; NO CGM in the window → `found: false`, no glucose keys at all (never zeros); an open window → `meal_in_progress: true` + `end_basis` naming the latest-reading basis; sparse capture (25-min cadence vs 5 expected) warns; readings before meal start are excluded from the outcome. `build_meals`: payload shape (`local_date`/`local_time`, options echo, `window`), `includes_basal: false` totals, empty window → `found: false` + warning, mmol display adds `*_mmol` twins at the standard divisor. `TestMealsCommand` (8): CLI wiring over mocked fetches — JSON shape with the day-window bounds pushed to BOTH fetchers (`date_gte`/`date_lte`, sgv-only entries query), human table rendering, empty-window `found: false`, `--days 0` / `--min-carbs 0` / `--window-hours 30` validation refusals, `--units mmol` flag. |
+| `test_full_e2e.py` | **4** | `TestMealsE2E` (real HTTP, stand-in + live, class-scoped seeding of one split-record meal + a 90-min-to-2 h CGM curve 180 days back): json payload over the CLI subprocess — split records collapsed (65 g / 3.5 U / `bolus_count 2`), full glucose block with rising peak and 100%-summing band split, `meal_in_progress false`; human table output; the **workflow** pairing `report data-quality` (dense seeded window, `capture_pct > 0`) with `report meals` exactly as the SOP recommends; an empty window → `found: false` with empty meal list. |
+
+```text
+$ /work/venv/bin/python -m pytest tests --cov=cli_anything --cov-fail-under=78 -q
+1818 passed; Total coverage: 92% (78% gate)
+
+nightscout_cli.py: report meals covered · core/meals.py: 94%
+```
+
+Full CI gate (pytest + `ruff check` + `ruff format --check` + `bandit -ll`)
+exits 0.

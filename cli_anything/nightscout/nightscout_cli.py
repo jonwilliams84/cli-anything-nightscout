@@ -28,6 +28,7 @@ from cli_anything.nightscout.core import food as food_mod
 from cli_anything.nightscout.core import import_data as import_mod
 from cli_anything.nightscout.core import logbook as logbook_mod
 from cli_anything.nightscout.core import loop_report as loop_report_mod
+from cli_anything.nightscout.core import meals as meals_mod
 from cli_anything.nightscout.core import notifications as notifications_mod
 from cli_anything.nightscout.core import profile as profile_mod
 from cli_anything.nightscout.core import project
@@ -44,7 +45,7 @@ from cli_anything.nightscout.utils import nightscout_backend as backend
 from cli_anything.nightscout.utils.repl_skin import ReplSkin
 
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
-VERSION = "2.19.0"
+VERSION = "2.20.0"
 
 
 # ─── Helpers ────────────────────────────────────────────────────────────────
@@ -6114,6 +6115,218 @@ def report_compare(
         )
     bth = res["baseline"]["thresholds"]
     click.echo(f"  thresholds {fnum(bth['low'])}–{fnum(bth['high'])} {u}")
+
+
+# ─── v2.20.0: per-meal post-prandial outcome report (`report meals`) ───────
+
+
+def _render_meals(res: dict[str, Any], units: str, limit: int) -> None:
+    """Human rendering for `report meals` (JSON is the agent-facing output)."""
+
+    def _disp(v_mgdl: float | None) -> str:
+        if v_mgdl is None:
+            return "-"
+        return f"{v_mgdl / 18.0:.1f}" if _is_mmol_units(units) else f"{v_mgdl:.0f}"
+
+    if not res.get("found"):
+        for w in res.get("warnings", []):
+            click.echo(f"  ⚠ {w}")
+        return
+    totals = res["totals"]
+    click.echo(
+        f"  meals       {totals['meal_count']} "
+        f"(with CGM outcome: {totals['meals_with_glucose']}, "
+        f"still in progress: {totals['meals_in_progress']})"
+    )
+    click.echo(f"  carbs       {totals['total_carbs_g']:g} g total")
+    click.echo(f"  insulin     {totals['total_insulin_units']:g} U total (basal excluded)")
+    avg_peak = (
+        f", avg peak +{totals['avg_peak_minutes']:.0f} min"
+        if totals.get("avg_peak_minutes") is not None
+        else ""
+    )
+    click.echo(f"  avg start   {_disp(totals.get('avg_start_mgdl'))} {units}{avg_peak}")
+    click.echo(f"  avg Δ end   {_disp(totals.get('avg_delta_mgdl'))} {units}")
+    click.echo()
+    click.echo(
+        f"  {'when':<17}{'carbs g':>8}{'units':>8}{'start':>8}{'peak':>8}"
+        f"{'@min':>6}{'end':>8}{'Δend':>8}{'TIR%':>7}"
+    )
+    shown = 0
+    for m in res["meals"]:
+        if shown >= limit:
+            click.echo(f"  … {len(res['meals']) - limit} more meals (JSON is never cut)")
+            break
+        shown += 1
+        g = m["glucose"]
+        has_g = g.get("found")
+        start = _disp(g.get("start_mgdl"))
+        end = _disp(g.get("end_mgdl"))
+        delta = _disp(g.get("delta_end_mgdl"))
+        peak = _disp(g.get("peak_mgdl")) if has_g else "-"
+        peak_min = (
+            f"{g['peak_minutes']:.0f}" if has_g and g.get("peak_minutes") is not None else "-"
+        )
+        tir = f"{g['tir_pct']:g}%" if has_g else "-"
+        ins = f"{m['insulin_units']:.1f}" if m.get("insulin_units") is not None else "-"
+        flag = " *" if g.get("meal_in_progress") else ""
+        click.echo(
+            f"  {m['local_date']} {m['local_time']:<6}{m['carbs_g']:>8g}"
+            f"{ins:>8}{start:>8}{peak:>8}{peak_min:>6}{end:>8}{delta:>8}{tir:>7}{flag}"
+        )
+    extras = []
+    for w in res.get("warnings", [])[:5]:
+        extras.append(w)
+    for w in extras:
+        click.echo(f"  ⚠ {w}")
+
+
+@report_grp.command("meals")
+@click.option(
+    "--days",
+    default=7,
+    type=int,
+    help="Window size ending at --to or today (default 7).",
+)
+@click.option(
+    "--from",
+    "date_from",
+    default=None,
+    help="First day YYYY-MM-DD (overrides --days).",
+)
+@click.option(
+    "--to",
+    "date_to",
+    default=None,
+    help="Last day YYYY-MM-DD (default: today in the --tz zone).",
+)
+@click.option(
+    "--tz",
+    "tz_name",
+    default=None,
+    help="Day-boundary timezone (default: local system tz).",
+)
+@click.option(
+    "--units",
+    "units_flag",
+    default=None,
+    type=click.Choice(["mg/dl", "mmol", "mmol/l"]),
+    help="Override session units for the glucose blocks.",
+)
+@click.option("--low", type=float, default=None, help="Band low threshold (default 70 mg/dL).")
+@click.option("--high", type=float, default=None, help="Band high threshold (default 180 mg/dL).")
+@click.option(
+    "--min-carbs",
+    default=5,
+    type=float,
+    help="Records below this many carbs are not meals (default 5 g).",
+)
+@click.option(
+    "--max-cluster-minutes",
+    default=30,
+    type=float,
+    help="Gap between carb records that still counts as one meal (default 30).",
+)
+@click.option(
+    "--window-hours",
+    default=3.0,
+    type=float,
+    help="Outcome window after the first carb (default 3 h).",
+)
+@click.option(
+    "--limit",
+    default=20,
+    type=int,
+    help="Max meal rows printed in human mode (JSON is never cut).",
+)
+@click.pass_context
+def report_meals(
+    ctx: click.Context,
+    days: int,
+    date_from: str | None,
+    date_to: str | None,
+    tz_name: str | None,
+    units_flag: str | None,
+    low: float | None,
+    high: float | None,
+    min_carbs: float,
+    max_cluster_minutes: float,
+    window_hours: float,
+    limit: int,
+) -> None:
+    """Per-meal outcome: carbs + insulin joined with the post-meal CGM curve.
+
+    Carb-bearing treatments within --max-cluster-minutes of each other are
+    one eating event (split carb/bolus records and stacked snacks collapse
+    together; bolus insulin is summed over the cluster, basal never). From
+    the CGM stream over --window-hours after the first carb each meal gets:
+    starting BG, peak + minutes to peak, trough, ending BG, end-vs-start
+    delta and the TIR/TBR/TAR band split. A meal with no CGM in its window
+    is `glucose.found: false` — unknown, never zeros; a meal whose window
+    has not fully elapsed is `meal_in_progress: true`. Run `report
+    data-quality` first when capture looks thin.
+    """
+    conn = _conn(ctx)
+    _require_url(conn)
+    tz = tz_name or _default_tz_name()
+    units = units_flag or conn.get("units", "mg/dl")
+    if days < 1:
+        raise click.ClickException("report meals: --days must be at least 1")
+    if min_carbs < 1:
+        raise click.ClickException("report meals: --min-carbs must be at least 1 g")
+    if max_cluster_minutes < 1:
+        raise click.ClickException("report meals: --max-cluster-minutes must be at least 1")
+    if not 0.25 <= window_hours <= 24:
+        raise click.ClickException("report meals: --window-hours must be between 0.25 and 24")
+    try:
+        import datetime as _dt
+
+        to_date = date_to or _today_in(tz)
+        if date_from:
+            from_date = date_from
+        else:
+            end_day = (
+                _dt.datetime.strptime(to_date, "%Y-%m-%d").replace(tzinfo=_dt.timezone.utc).date()
+            )
+            from_date = (end_day - _dt.timedelta(days=days - 1)).strftime("%Y-%m-%d")
+        win_from = day_report_mod.day_window(from_date, tz=tz)
+        win_to = day_report_mod.day_window(to_date, tz=tz)
+        entries = entries_mod.list_entries(
+            conn=conn,
+            count=_REPORT_DAY_FETCH_LIMIT,
+            type_="sgv",
+            date_gte=win_from["date_gte"],
+            date_lte=win_to["date_lte"],
+        )
+        _warn_truncation(entries, limit=_REPORT_DAY_FETCH_LIMIT, ctx=ctx)
+        txs = treatments_mod.list_treatments(
+            conn=conn,
+            count=_REPORT_DAY_FETCH_LIMIT,
+            date_gte=win_from["date_gte"],
+            date_lte=win_to["date_lte"],
+        )
+        _warn_truncation(txs, limit=_REPORT_DAY_FETCH_LIMIT, ctx=ctx)
+        res = meals_mod.build_meals(
+            entries if isinstance(entries, list) else [],
+            txs if isinstance(txs, list) else [],
+            units=units,
+            input_units="mg/dl",
+            low=low,
+            high=high,
+            tz=tz,
+            min_carbs=min_carbs,
+            cluster_minutes=max_cluster_minutes,
+            window_hours=window_hours,
+            window_from=win_from.get("date_gte"),
+            window_to=win_to.get("date_lte"),
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc))
+
+    if _is_json(ctx):
+        _emit(ctx, res)
+        return
+    _render_meals(res, units, limit)
 
 
 if __name__ == "__main__":

@@ -48,7 +48,7 @@ summary) are computed locally from data the server returns.
 | `notifications` | `ack`, `admin` | Alarm acknowledgement and admin notices |
 | `activity` | `latest`, `list`, `get`, `add`, `delete` | Activity / exercise records (API v3) |
 | `food` | `list`, `quickpicks`, `regular`, `add`, `update`, `delete` | Food database |
-| `report` | `tir`, `summary`, `daily`, `gmi`, `agp`, `distribution`, `intraday`, `hypos`, `mage`, `risk`, `by-weekday`, `excursions`, `excursions-by-hour`, `sensor-life`, `iob-cob`, `tdd`, `basal`, `device-health`, `ages`, `loop`, `data-quality`, `accuracy`, `day`, `compare` | Computed reports + composed snapshots; `day` is the one-day clinical snapshot; `compare` puts a baseline and a current window head-to-head |
+| `report` | `tir`, `summary`, `daily`, `gmi`, `agp`, `distribution`, `intraday`, `hypos`, `mage`, `risk`, `by-weekday`, `excursions`, `excursions-by-hour`, `sensor-life`, `iob-cob`, `tdd`, `basal`, `device-health`, `ages`, `loop`, `data-quality`, `accuracy`, `day`, `compare`, `meals` | Computed reports + composed snapshots; `day` is the one-day clinical snapshot; `compare` puts a baseline and a current window head-to-head; `meals` joins carb treatments with the post-meal CGM curve |
 | `v3` | `list`, `get`, `create`, `update`, `patch`, `delete`, `search`, `history` | Generic CRUD + sync over any v3 collection |
 | `watch` | (socket.io) | Real-time entries/treatments stream (needs `pip install '.[watch]'`) |
 | `session` | `info`, `save`, `load`, `clear` | Session state and last-fetched cache |
@@ -628,6 +628,63 @@ walk with `_id` de-duplication, short-page stop and cap-probe),
 `to_ndjson`, `to_csv` (round-trip column models). `core/import_data.py`
 gains export-envelope unwrapping in `parse_records` and empty-cell-as-absent
 handling (`_present`) in the row coercion for the round-trip.
+
+## Per-meal outcomes (v2.20.0+)
+
+Nightscout stores carb-bearing treatments and 5-minute CGM readings but
+ships no report that joins them — "what did my meals actually do?" meant
+eyeballing `report logbook` event rows next to `report intraday`. The
+harness could say how much insulin went in (`report tdd`) and what glucose
+did overall (`report summary`), but not per-eating-event outcomes. Two
+halves, one command: `report meals`.
+
+- **`report meals [--days N] [--from/--to] [--tz Z]`** — clusters
+  carb-bearing treatments into eating events and joins each with the CGM
+  stream over `--window-hours` (default 3 h, 0.25–24) after the first carb.
+  Per meal: `carbs_g`, `insulin_units`, `bolus_count`, `event_types`, then
+  a `glucose` block: `start_mgdl` (mean of readings straddling the first
+  carb), `peak_mgdl` + `peak_minutes`, `trough_mgdl`, `end_mgdl`,
+  `delta_end_mgdl`, and the band split (`tir_pct`/`tbr_pct`/`tar_pct`)
+  over the in-window readings. Window totals (`meal_count`,
+  `meals_with_glucose`, `meals_in_progress`, `total_carbs_g`,
+  `total_insulin_units`, `avg_*`) summarize the range.
+- **Clustering is chained, not pairwise**: carb records within
+  `--max-cluster-minutes` (default 30) of the *previous* carb record join
+  the same meal, so meal → snack → top-up stays one event. The split
+  "carb record + separate bolus record" pattern collapses; insulin is
+  summed over every bolus-type record in the cluster span, including a
+  pre-bolus (up to 15 min before the first carb) and a post-meal
+  correction inside the cluster gap. `Temp Basal` and the other rate
+  records are NEVER summed (`includes_basal: false`, same rule as
+  `report tdd`). `--min-carbs` (default 5 g) keeps carb corrections from
+  triggering phantom meals.
+- **Honesty rules carried over from the other reports**:
+  - No CGM reading inside a meal's outcome window → `glucose.found: false`
+    and NO glucose numbers — a meal during a sensor outage is unknown, not
+    a clean 100% TIR.
+  - A meal whose outcome window has not fully elapsed is
+    `meal_in_progress: true`; its `end_mgdl` is the latest reading seen and
+    `end_basis` says so — never a quiet zero.
+  - Ending BG prefers the mean of the final 15 minutes; when the CGM
+    dropped out before the window closed it falls back to the last reading
+    and names the substitute in `end_basis`.
+  - Under half the expected 5-minute readings in a window → a `sparse CGM
+    capture` warning in `warnings`; the band split is a small-n estimate
+    then, and `report data-quality` is the tool to confirm it.
+  - Undated carb records are counted in `warnings`, never silently dropped;
+    carbs with no bolus record inside the span leave `insulin_units: null`
+    (an `insulin_found: false` note) rather than inventing 0 U.
+- Knobs: `--low/--high` band thresholds, `--units` mmol display (adds
+  `*_mmol` twins), `--limit` caps the human table (JSON is never cut).
+  Run `report data-quality` FIRST when capture looks thin — the meal
+  outcomes weight the readings they were handed equally, exactly like
+  every other glucose report.
+
+Core functions in `core/meals.py`: `cluster_meals` (carb-chain grouping
+with honest skip warnings), `meal_outcome` (per-meal glucose outcome),
+`build_meals` (payload assembly, totals, options echo, mmol twins). Pure
+computation — the CLI fetches the CGM + treatment lists and passes them in,
+so every rule is unit-testable without a server.
 
 ## Auth resolution order (highest precedence first)
 

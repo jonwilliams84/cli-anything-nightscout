@@ -3283,11 +3283,11 @@ class TestReportCompareE2E:
             assert data["found"] is False
 
 
-# ─── v2.19.0: history export (entries export / treatments export) ──────────
+# ─── v2.20.0: history export (entries export / treatments export) ──────────
 
 
 class TestHistoryExportE2E:
-    """E2E for the v2.19.0 bulk history exporter.
+    """E2E for the v2.20.0 bulk history exporter.
 
     `entries export` / `treatments export` pull a window out of the newest-
     first v1 endpoints into a file the bulk importers accept verbatim. The
@@ -3432,7 +3432,7 @@ class TestHistoryExportE2E:
         assert (tmp_path / (tmp_path / "entries-json.out")).exists()
         envelope = json.loads(out.read_text())
         assert envelope["kind"] == "cli-anything-nightscout entries export"
-        assert envelope["version"] == "2.19.0"
+        assert envelope["version"] == "2.20.0"
         assert envelope["count"] == 8
         assert envelope["truncated"] is False
         stamps = [r["date"] for r in envelope["records"]]
@@ -3579,3 +3579,198 @@ class TestHistoryExportE2E:
         )
         after = json.loads(r2.stdout)["count"]
         assert after == before + 8  # append-only: the reimport landed
+
+
+# ─── v2.20.0: per-meal outcome report (`report meals`) ─────────────────────
+
+
+class TestMealsE2E:
+    """E2E for the v2.20.0 `report meals` command.
+
+    Seeds one split-record meal (a carb+insulin Meal Bolus and a stacked
+    Snack Bolus) plus a 5-min CGM curve around it, far in the past so the
+    outcome window has definitely fully elapsed, then runs the CLI against
+    the seeded window. The workflow test pairs it with `report data-quality`
+    exactly the way the SOP recommends.
+    """
+
+    CLI_BASE = _resolve_cli("cli-anything-nightscout")
+
+    DAYS_AGO = 180
+
+    def _run(self, args, env=None, check=True):
+        env_full = os.environ.copy()
+        if env:
+            env_full.update(env)
+        return subprocess.run(
+            self.CLI_BASE + list(args),
+            capture_output=True,
+            text=True,
+            check=check,
+            env=env_full,
+            timeout=60,
+        )
+
+    def _conn_env(self, server_url_and_secret, tmp_path):
+        url, secret = server_url_and_secret
+        return {
+            "NIGHTSCOUT_URL": url,
+            "NIGHTSCOUT_API_SECRET": secret,
+            "NIGHTSCOUT_TOKEN": "",
+            "CLI_ANYTHING_HOME": str(tmp_path),
+        }
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def seeded(cls, server_url_and_secret):
+        """One split-record meal + a CGM curve around it, DAYS_AGO days back."""
+        from cli_anything.nightscout.utils import nightscout_backend as backend
+
+        if _is_live_mode():
+            pytest.skip("meals seeding uses fixed past dates; skipped in LIVE mode")
+        url, secret = server_url_and_secret
+        conn = {"server_url": url, "api_secret": secret, "api_token": ""}
+        meal_start = (
+            datetime.now(timezone.utc).replace(hour=18, minute=0, second=0, microsecond=0)
+            - timedelta(days=cls.DAYS_AGO)
+        )
+        entries = []
+        for i in range(3 * 12):  # 90 min before -> 2 h after meal start
+            ts = meal_start - timedelta(minutes=45) + timedelta(minutes=5 * i)
+            entries.append(
+                {
+                    "type": "sgv",
+                    "sgv": 110 + 4 * i,  # rises across the outcome window
+                    "date": int(ts.timestamp() * 1000),
+                    "dateString": ts.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                    "device": "meals-e2e",
+                    "direction": "Flat",
+                }
+            )
+        treatments = [
+            {
+                "eventType": "Meal Bolus",
+                "created_at": meal_start.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                "carbs": 45,
+                "insulin": 2.5,
+                "enteredBy": "meals-e2e",
+            },
+            {
+                "eventType": "Snack Bolus",
+                "created_at": (meal_start + timedelta(minutes=20)).strftime(
+                    "%Y-%m-%dT%H:%M:%S.000Z"
+                ),
+                "carbs": 20,
+                "insulin": 1.0,
+                "enteredBy": "meals-e2e",
+            },
+        ]
+        backend.post(
+            "/entries.json", data=entries, base_url=url, version="v1",
+            api_secret=secret, token="",
+        )
+        backend.post(
+            "/treatments.json", data=treatments, base_url=url, version="v1",
+            api_secret=secret, token="",
+        )
+        cls._meal_date = meal_start.strftime("%Y-%m-%d")
+        return {"conn": conn, "meal_date": cls._meal_date}
+
+    def test_report_meals_clusters_and_outcomes(self, seeded, server_url_and_secret, tmp_path):
+        env = self._conn_env(server_url_and_secret, tmp_path)
+        r = self._run(
+            [
+                "--json",
+                "report", "meals",
+                "--from", seeded["meal_date"],
+                "--to", seeded["meal_date"],
+                "--tz", "UTC",
+                "--window-hours", "2",
+            ],
+            env=env,
+        )
+        assert r.returncode == 0, r.stderr
+        data = json.loads(r.stdout)
+        assert data["found"] is True
+        assert data["totals"]["meal_count"] == 1
+        meal = data["meals"][0]
+        # split records collapsed: 45 + 20 g, 2.5 + 1.0 U
+        assert meal["carbs_g"] == 65.0
+        assert meal["insulin_units"] == pytest.approx(3.5)
+        assert meal["bolus_count"] == 2
+        assert meal["glucose"]["found"] is True
+        assert meal["glucose"]["readings_count"] > 10
+        assert meal["glucose"]["meal_in_progress"] is False
+        # the CGM curve rises across the window: peak above start, delta > 0
+        assert meal["glucose"]["peak_mgdl"] > meal["glucose"]["start_mgdl"]
+        assert meal["glucose"]["delta_end_mgdl"] is not None
+        assert (
+            meal["glucose"]["tir_pct"]
+            + meal["glucose"]["tbr_pct"]
+            + meal["glucose"]["tar_pct"]
+            == pytest.approx(100.0)
+        )
+        assert data["units"] == "mg/dl"
+
+    def test_report_meals_human_table(self, seeded, server_url_and_secret, tmp_path):
+        env = self._conn_env(server_url_and_secret, tmp_path)
+        r = self._run(
+            [
+                "report", "meals",
+                "--from", seeded["meal_date"],
+                "--to", seeded["meal_date"],
+                "--tz", "UTC",
+            ],
+            env=env,
+        )
+        assert r.returncode == 0, r.stderr
+        assert "meals" in r.stdout
+        assert "carbs g" in r.stdout
+        assert "65" in r.stdout
+
+    def test_report_meals_workflow_with_data_quality(
+        self, seeded, server_url_and_secret, tmp_path
+    ):
+        """The SOP workflow: run data-quality BEFORE trusting the meal outcomes."""
+        env = self._conn_env(server_url_and_secret, tmp_path)
+        # data-quality takes ISO datetime bounds; a bare date would collapse
+        # the window to zero hours (expected 0 readings, capture_pct None).
+        next_day = (
+            datetime.fromisoformat(seeded["meal_date"]) + timedelta(days=1)
+        ).strftime("%Y-%m-%d")
+        q = self._run(
+            ["--json", "report", "data-quality",
+             "--from", f"{seeded['meal_date']}T00:00:00Z",
+             "--to", f"{next_day}T00:00:00Z", "--tz", "UTC"],
+            env=env,
+        )
+        assert q.returncode == 0, q.stderr
+        quality = json.loads(q.stdout)
+        assert quality["capture_pct"] > 0  # the seeded window is dense
+        m = self._run(
+            [
+                "--json", "report", "meals",
+                "--from", seeded["meal_date"],
+                "--to", seeded["meal_date"],
+                "--tz", "UTC",
+            ],
+            env=env,
+        )
+        assert m.returncode == 0
+        meals2 = json.loads(m.stdout)
+        assert meals2["found"] is True
+        assert meals2["totals"]["meal_count"] == 1
+
+    def test_report_meals_empty_window_found_false(self, server_url_and_secret, tmp_path):
+        env = self._conn_env(server_url_and_secret, tmp_path)
+        r = self._run(
+            [
+                "--json", "report", "meals",
+                "--from", "2001-01-01", "--to", "2001-01-01", "--tz", "UTC",
+            ],
+            env=env,
+        )
+        assert r.returncode == 0, r.stderr
+        data = json.loads(r.stdout)
+        assert data["found"] is False
+        assert data["meals"] == []

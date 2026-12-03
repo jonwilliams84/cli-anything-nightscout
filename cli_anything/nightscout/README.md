@@ -589,6 +589,39 @@ absolute + relative % for the mean). The band thresholds are resolved ONCE
 and applied to both windows. A window with no valid readings reads
 `found: false` and every delta it feeds is `null`, never a misleading 0.
 
+### Per-meal outcome report (v2.20.0+)
+
+`report meals` joins the two datasets a meal question spans — carb-bearing
+treatments and the CGM stream — so "what did the 45 g dinner do?" is one
+command instead of a `logbook` + `intraday` eyeballing session:
+
+```bash
+# JSON: per-meal carbs/insulin + glucose outcome over the default 3 h window
+cli-anything-nightscout --json report meals --days 7
+
+# Look at the last 2 weeks with a 2 h window and a human table
+cli-anything-nightscout report meals --days 14 --window-hours 2 --limit 10
+
+# mmol display + a tighter band than the 70/180 consensus pair
+cli-anything-nightscout --json report meals --days 7 --units mmol --low 70 --high 160
+```
+
+Carb records within `--max-cluster-minutes` (default 30) chain into ONE
+eating event, so split carb-record + bolus-record pairs and stacked snacks
+collapse together; bolus insulin is summed over the cluster (including a
+pre-bolus up to 15 min and a post-meal correction in the gap) and `Temp
+Basal` is never counted — it is a rate, not a dose (`includes_basal`:
+false in the totals). From the CGM stream over `--window-hours` after the
+first carb each meal reports: starting BG (readings straddling the meal
+start), peak + minutes-to-peak, trough, ending BG, end-vs-start delta and
+the TIR/TBR/TAR split.
+
+Honesty rails: a meal with no CGM in its window is `glucose.found: false`
+— unknown, never zeros; a meal whose window has not fully elapsed is
+`meal_in_progress: true` with the end labelled `end_basis`; sparse capture
+warns instead of quoting small-n percentages. Run `report data-quality`
+first when capture looks thin.
+
 ### Dry-run is network-safe (v2.1.0+)
 
 `--dry-run` now describes the request without sending it — every mutating
@@ -648,7 +681,7 @@ cli-anything-nightscout session info
 | `notifications` | Alarm `ack` + `admin` notices |
 | `activity` | Activity / exercise records — API v3 (`latest`, `list`, `get`, `add`, `delete`) |
 | `food` | Food database (`list`, `quickpicks`, `regular`, `add`, `update`, `delete`) |
-| `report` | Computed reports: `tir`, `summary`, `daily`, `gmi`, `agp`, `distribution`, `intraday`, `hypos`, `mage`, `risk`, `by-weekday`, `excursions`, `excursions-by-hour`, `tdd` (`--include-basal` for a true TDD), `basal`, plus composed snapshots `sensor-life`, `iob-cob`, `device-health`, `ages`, the closed-loop history `loop`, the one-day snapshot `day`, the multi-day `logbook`, and the trustworthiness pair `data-quality` + `accuracy` |
+| `report` | Computed reports: `tir`, `summary`, `daily`, `gmi`, `agp`, `distribution`, `intraday`, `hypos`, `mage`, `risk`, `by-weekday`, `excursions`, `excursions-by-hour`, `tdd` (`--include-basal` for a true TDD), `basal`, `meals` (per-meal CGM outcome, v2.20.0+), plus composed snapshots `sensor-life`, `iob-cob`, `device-health`, `ages`, the closed-loop history `loop`, the one-day snapshot `day`, the multi-day `logbook`, and the trustworthiness pair `data-quality` + `accuracy` |
 | `v3` | Generic CRUD + sync over any v3 collection (`list`, `get`, `create`, `update`, `patch`, `delete`, `search`, `history`) |
 | `watch` | Real-time entries/treatments via socket.io (needs `pip install '.[watch]'`) |
 | `session` | Session state (`info`, `save`, `load`, `clear`) |

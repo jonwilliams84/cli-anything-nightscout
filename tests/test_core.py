@@ -3885,7 +3885,7 @@ class TestProfileExport:
         assert env["records"] == recs
         assert env["exported_at"].endswith("Z")
         assert "T" in env["exported_at"]
-        assert env["version"] == "2.19.0"
+        assert env["version"] == "2.20.0"
 
     def test_export_is_read_only(self, isolated_home):
         posted = []
@@ -4209,7 +4209,7 @@ class TestProfileImportCommands:
         f = tmp_path / "p.json"
         env = {
             "kind": "cli-anything-nightscout profile export",
-            "version": "2.19.0",
+            "version": "2.20.0",
             "exported_at": "2026-11-07T00:00:00.000Z",
             "count": 1,
             "records": [TestCoerceProfileRecord._record()],
@@ -4418,11 +4418,11 @@ class TestCompareWindows:
         assert r["deltas"]["mean_pct_change"] == round((110.0 - 0.5) / 0.5 * 100, 2)
 
 
-# ─── export_data (v2.19.0 history export) ──────────────────────────────────
+# ─── export_data (v2.20.0 history export) ──────────────────────────────────
 
 
 class TestExportData:
-    """Unit tests for the v2.19.0 bulk history exporter (entries/treatments)."""
+    """Unit tests for the v2.20.0 bulk history exporter (entries/treatments)."""
 
     def setup_method(self):
         from cli_anything.nightscout.core import export_data as export_mod
@@ -4760,7 +4760,7 @@ class TestExportData:
         recs = self._entries(3)
         env = {
             "kind": self.export_mod.ENTRY_EXPORT_KIND,
-            "version": "2.19.0",
+            "version": "2.20.0",
             "count": 3,
             "records": recs,
         }
@@ -4788,3 +4788,330 @@ class TestExportData:
         env = {"kind": "some-thing export", "records": [1, 2]}
         rows = import_mod.parse_records(json.dumps(env), fmt="json")
         assert len(rows) == 1 and rows[0]["kind"] == "some-thing export"
+
+
+# ─── per-meal post-prandial outcome report (v2.20.0 `report meals`) ─────────
+
+import datetime as _meals_dt
+
+_UTC = timezone.utc
+
+
+class TestMealsCore:
+    """Pure functions in core/meals.py — clustering + per-meal outcomes."""
+
+    def setup_method(self):
+        from cli_anything.nightscout.core import meals as meals_mod
+
+        self.mod = meals_mod
+
+    def _tx(self, day="2026-06-01", hour=17, minute=45, **fields):
+        rec = {"created_at": f"{day}T{hour:02d}:{minute:02d}:00Z"}
+        rec.update(fields)
+        return rec
+
+    def _split_meal_txs(self):
+        """Carbs at 17:45 and 18:10, bolus records around them, one Temp Basal."""
+        return [
+            self._tx(eventType="Meal Bolus", carbs=45, insulin=2.0, notes="rice"),
+            self._tx(
+                eventType="Snack Bolus",
+                carbs=20,
+                insulin=1.0,
+                hour=18,
+                minute=10,
+            ),
+            self._tx(eventType="Correction Bolus", insulin=0.6, hour=18, minute=20),
+            self._tx(
+                eventType="Temp Basal",
+                rate=0.5,
+                duration=30,
+                hour=19,
+                minute=0,
+            ),
+        ]
+
+    # -- clustering ---------------------------------------------------------
+
+    def test_cluster_joins_split_records_into_one_meal(self):
+        meals, warnings = self.mod.cluster_meals(self._split_meal_txs())
+        assert len(meals) == 1
+        meal = meals[0]
+        assert meal["carbs_g"] == 65.0  # 45 + 20; the 3 g correction is not here
+        assert meal["insulin_units"] == pytest.approx(3.6)
+        assert meal["bolus_count"] == 3  # meal + snack + correction
+        assert meal["event_types"] == {"Meal Bolus": 1, "Snack Bolus": 1, "Correction Bolus": 1}
+        assert meal["notes"] == ["rice"]
+        assert warnings == []
+
+    def test_temp_basal_is_never_bolus_insulin(self):
+        meals, _ = self.mod.cluster_meals(self._split_meal_txs())
+        # rate records are inside the span but contribute no insulin
+        assert meals[0]["insulin_units"] == pytest.approx(3.6)
+
+    def test_gap_beyond_cluster_minutes_starts_new_meal(self):
+        txs = [
+            self._tx(eventType="Meal Bolus", carbs=40, insulin=2.0),
+            self._tx(
+                eventType="Meal Bolus", carbs=50, insulin=3.0, hour=20, minute=0
+            ),  # > 30 min later
+        ]
+        meals, _ = self.mod.cluster_meals(txs)
+        assert len(meals) == 2
+        assert [m["carbs_g"] for m in meals] == [40.0, 50.0]
+
+    def test_chain_under_gap_stays_one_meal(self):
+        # 12:00 → 12:20 → 12:40: gaps 20/20 min, chained into one event
+        txs = [
+            self._tx(carbs=15, hour=12, minute=0),
+            self._tx(carbs=15, hour=12, minute=20),
+            self._tx(carbs=30, hour=12, minute=40, insulin=1.5),
+        ]
+        meals, _ = self.mod.cluster_meals(txs)
+        assert len(meals) == 1
+        assert meals[0]["carbs_g"] == 60.0
+        assert meals[0]["insulin_units"] == pytest.approx(1.5)
+
+    def test_min_carbs_filters_small_carb_records(self):
+        txs = [self._tx(eventType="Carb Correction", carbs=4)]
+        meals, _ = self.mod.cluster_meals(txs, min_carbs=5)
+        assert meals == []
+
+    def test_undated_carb_record_is_counted_not_silently_dropped(self):
+        txs = [
+            self._tx(eventType="Meal Bolus", carbs=30, insulin=2.0),
+            {"eventType": "Snack Bolus", "carbs": 20},  # no created_at
+        ]
+        meals, warnings = self.mod.cluster_meals(txs)
+        assert len(meals) == 1
+        assert meals[0]["carbs_g"] == 30.0
+        assert warnings and "no parseable timestamp" in warnings[0]
+
+    def test_carbs_without_bolus_record_has_insulin_found_false(self):
+        txs = [self._tx(eventType="Carb Correction", carbs=30)]
+        meals, warnings = self.mod.cluster_meals(txs)
+        assert meals[0]["insulin_units"] is None
+        assert meals[0]["insulin_found"] is False
+        assert warnings and "insulin left as absent" in warnings[0]
+
+    def test_empty_treatments_yields_no_meals(self):
+        meals, warnings = self.mod.cluster_meals([])
+        assert meals == [] and warnings == []
+
+    # -- per-meal outcome ---------------------------------------------------
+
+    def _reading(self, ts, sgv):
+        return {"type": "sgv", "sgv": sgv, "date": int(ts.timestamp() * 1000)}
+
+    def _outcome(self, entries, meal_start, now_offset_hours=6, **kwargs):
+        now = meal_start + _meals_dt.timedelta(hours=now_offset_hours)
+        return self.mod.meal_outcome(entries, meal_start, now=now, **kwargs)
+
+    def test_outcome_peak_trough_end_and_tir(self):
+        start = _meals_dt.datetime(2026, 6, 1, 18, 0, tzinfo=_UTC)
+        entries = []
+        for i in range(4 * 12):
+            ts = start - _meals_dt.timedelta(minutes=30) + _meals_dt.timedelta(minutes=5 * i)
+            # 120..355 mg/dL over 2 h — starts in range, ends above
+            entries.append(self._reading(ts, 120 + i * 5))
+        outcome, warnings = self._outcome(entries, start)
+        assert outcome["found"] is True
+        assert outcome["start_mgdl"] == pytest.approx(145.0)  # mean of the 135..155 lookback tail
+        assert outcome["peak_mgdl"] == pytest.approx(330.0)
+        assert outcome["peak_minutes"] == pytest.approx(180)  # window caps the series at +180 min
+        assert outcome["end_mgdl"] == pytest.approx(322.5)  # mean of the 315..330 tail readings
+        assert outcome["delta_end_mgdl"] == pytest.approx(177.5)
+        assert outcome["tir_pct"] + outcome["tbr_pct"] + outcome["tar_pct"] == pytest.approx(100.0)
+        assert warnings == []
+
+    def test_outcome_no_cgm_means_found_false_never_zeros(self):
+        start = _meals_dt.datetime(2026, 6, 1, 18, 0, tzinfo=_UTC)
+        outcome, warnings = self._outcome([], start)
+        assert outcome["found"] is False
+        assert outcome["readings_count"] == 0
+        assert "start_mgdl" not in outcome and "tir_pct" not in outcome
+        assert any("no CGM readings" in w for w in warnings)
+
+    def test_outcome_in_progress_uses_latest_reading(self):
+        start = _meals_dt.datetime(2026, 6, 1, 18, 0, tzinfo=_UTC)
+        entries = []
+        for i in range(8):
+            ts = start - _meals_dt.timedelta(minutes=10) + _meals_dt.timedelta(minutes=5 * i)
+            entries.append(self._reading(ts, 120 + i * 10))
+        # now: 25 min after start — a 3 h window cannot have elapsed
+        now = start + _meals_dt.timedelta(minutes=25)
+        outcome, warnings = self.mod.meal_outcome(entries, start, now=now)
+        assert outcome["meal_in_progress"] is True
+        assert outcome["end_basis"].startswith("latest reading seen")
+        assert outcome["end_mgdl"] == pytest.approx(190.0)  # readings 130..190 up to now
+        assert outcome["found"] is True
+        assert warnings == [] or all("elapsed" not in w for w in warnings)
+
+    def test_outcome_sparse_capture_warns(self):
+        start = _meals_dt.datetime(2026, 6, 1, 18, 0, tzinfo=_UTC)
+        # 5 readings spread over a 3 h window = 25 min cadence vs 5 expected
+        entries = [self._reading(start + _meals_dt.timedelta(minutes=30 * i), 140 + i) for i in range(5)]
+        outcome, warnings = self._outcome(entries, start, window_hours=3)
+        assert any("sparse CGM capture" in w for w in warnings)
+
+    def test_outcome_reads_only_after_meal_start(self):
+        start = _meals_dt.datetime(2026, 6, 1, 18, 0, tzinfo=_UTC)
+        before = [
+            self._reading(start - _meals_dt.timedelta(minutes=5 * (i + 1)), 400)
+            for i in range(6)
+        ]
+        outcome, _ = self._outcome(before, start)
+        assert outcome["found"] is False
+
+    # -- build_meals --------------------------------------------------------
+
+    def test_build_meals_payload_shape(self):
+        start = _meals_dt.datetime(2026, 6, 1, 18, 0, tzinfo=_UTC)
+        entries = []
+        for i in range(4 * 12):
+            ts = start - _meals_dt.timedelta(minutes=30) + _meals_dt.timedelta(minutes=5 * i)
+            entries.append(self._reading(ts, 120 + i * 5))
+        res = self.mod.build_meals(
+            entries, self._split_meal_txs(), tz="UTC", now=start + _meals_dt.timedelta(hours=6)
+        )
+        assert res["found"] is True
+        assert len(res["meals"]) == 1
+        assert res["units"] == "mg/dl"
+        assert res["totals"]["meal_count"] == 1
+        assert res["totals"]["total_carbs_g"] == 65.0
+        assert res["totals"]["total_insulin_units"] == pytest.approx(3.6)
+        assert res["totals"]["includes_basal"] is False
+        assert res["meals"][0]["local_date"] == "2026-06-01"
+        assert res["meals"][0]["local_time"] == "17:45"
+        assert res["window"] == {"from": None, "to": None, "tz": "UTC"}
+
+    def test_build_meals_empty_is_found_false_with_warning(self):
+        res = self.mod.build_meals([], [])
+        assert res["found"] is False
+        assert res["meals"] == []
+        assert any("no carb-bearing treatments" in w for w in res["warnings"])
+
+    def test_build_meals_mmol_twins(self):
+        start = _meals_dt.datetime(2026, 6, 1, 18, 0, tzinfo=_UTC)
+        entries = [
+            self._reading(start - _meals_dt.timedelta(minutes=5), 90),
+            self._reading(start, 90),
+            self._reading(start + _meals_dt.timedelta(minutes=30), 180),
+        ]
+        res = self.mod.build_meals(
+            entries,
+            [self._tx(carbs=30, insulin=2.0, hour=18, minute=0)],
+            units="mmol",
+            tz="UTC",
+            now=start + _meals_dt.timedelta(hours=6),
+            window_hours=0.5,
+        )
+        g = res["meals"][0]["glucose"]
+        assert res["units"] == "mmol/l"
+        assert g["start_mmol"] == pytest.approx(5.0)  # 90 / 18
+        assert g["peak_mmol"] == pytest.approx(10.0, abs=0.05)
+        assert res["totals"]["avg_start_mmol"] == pytest.approx(5.0)
+
+    def test_cluster_min_carbs_zero_treats_zero_carb_rows_as_seeds(self):
+        # no client-side refusal here: validation lives in the CLI layer
+        meals, _ = self.mod.cluster_meals([{"created_at": "2026-06-01T18:00:00Z", "carbs": 0}])
+        assert meals == []
+
+
+class TestMealsCommand:
+    """`report meals` — CLI wiring over mocked core fetches (CliRunner)."""
+
+    def _invoke(self, args, as_json=True, entries=None, txs=None):
+        from click.testing import CliRunner
+
+        from cli_anything.nightscout import nightscout_cli as mod
+
+        entries = entries if entries is not None else [
+            {"type": "sgv", "sgv": 120, "dateString": "2026-06-01T17:40:00.000Z"},
+            {"type": "sgv", "sgv": 130, "dateString": "2026-06-01T17:45:00.000Z"},
+            {"type": "sgv", "sgv": 200, "dateString": "2026-06-01T18:30:00.000Z"},
+            {"type": "sgv", "sgv": 240, "dateString": "2026-06-01T20:00:00.000Z"},
+        ]
+        txs = txs if txs is not None else [
+            {
+                "eventType": "Meal Bolus",
+                "carbs": 45,
+                "insulin": 2.0,
+                "created_at": "2026-06-01T17:45:00.000Z",
+            },
+        ]
+        runner = CliRunner()
+        full_args = ["--url", "https://ns.example.com", "--api-secret", "testsecret12chars"]
+        full_args += ["--json"] if as_json else []
+        full_args += args
+        with (
+            mock.patch.object(mod.entries_mod, "list_entries", return_value=entries) as sg_mock,
+            mock.patch.object(mod.treatments_mod, "list_treatments", return_value=txs) as tx_mock,
+        ):
+            result = runner.invoke(mod.cli, full_args, standalone_mode=False, catch_exceptions=True)
+        return result, sg_mock, tx_mock
+
+    def test_json_shape_and_window_bounds(self):
+        result, sg, tx = self._invoke(
+            ["report", "meals", "--from", "2026-06-01", "--to", "2026-06-02", "--tz", "UTC"]
+        )
+        assert result.exit_code == 0, result.exception
+        data = json.loads(result.output)
+        assert data["found"] is True
+        assert len(data["meals"]) == 1
+        meal = data["meals"][0]
+        assert meal["carbs_g"] == 45.0
+        assert meal["insulin_units"] == pytest.approx(2.0)
+        assert meal["local_time"] == "17:45"
+        assert meal["glucose"]["found"] is True
+        assert meal["glucose"]["delta_end_mgdl"] == pytest.approx(115.0)
+        assert meal["glucose"]["meal_in_progress"] is False
+        assert data["totals"]["total_carbs_g"] == 45.0
+        assert data["units"] == "mg/dl"
+        # window bounds pushed to the fetchers via day_window
+        assert sg.call_args.kwargs["date_gte"] == "2026-06-01T00:00:00.000Z"
+        assert sg.call_args.kwargs["date_lte"] == "2026-06-03T00:00:00.000Z"
+        assert tx.call_args.kwargs["date_gte"] == "2026-06-01T00:00:00.000Z"
+        assert sg.call_args.kwargs["type_"] == "sgv"
+
+    def test_human_mode_renders_table(self):
+        result, *_ = self._invoke(
+            ["report", "meals", "--from", "2026-06-01", "--to", "2026-06-01", "--tz", "UTC"],
+            as_json=False,
+        )
+        assert result.exit_code == 0, result.exception
+        assert "meals" in result.output
+        assert "carbs g" in result.output
+        assert "45" in result.output
+
+    def test_no_meals_found_false(self):
+        result, *_ = self._invoke(
+            ["report", "meals", "--from", "2026-06-01", "--to", "2026-06-01"], txs=[]
+        )
+        assert result.exit_code == 0, result.exception
+        data = json.loads(result.output)
+        assert data["found"] is False
+        assert any("no carb-bearing treatments" in w for w in data["warnings"])
+
+    def test_days_validation(self):
+        result, *_ = self._invoke(["report", "meals", "--days", "0"])
+        assert result.exit_code == 1
+        assert "--days" in str(result.exception)
+
+    def test_min_carbs_validation(self):
+        result, *_ = self._invoke(["report", "meals", "--min-carbs", "0"])
+        assert result.exit_code == 1
+
+    def test_window_hours_validation(self):
+        result, *_ = self._invoke(["report", "meals", "--window-hours", "30"])
+        assert result.exit_code == 1
+
+    def test_mmol_units_flag(self):
+        result, *_ = self._invoke(
+            ["report", "meals", "--from", "2026-06-01", "--to", "2026-06-01", "--units", "mmol"]
+        )
+        assert result.exit_code == 0, result.exception
+        data = json.loads(result.output)
+        assert data["units"] == "mmol/l"
+        g = data["meals"][0]["glucose"]
+        assert g["start_mmol"] == pytest.approx(g["start_mgdl"] / 18.0, abs=0.05)

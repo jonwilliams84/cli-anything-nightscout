@@ -6,6 +6,7 @@ import hashlib
 import importlib
 import json
 import os
+import statistics
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -3364,7 +3365,7 @@ class TestParseRecords:
         assert len(rows) == 1 and rows[0]["sgv"] == "100"
 
     def test_csv_none_keys_dropped(self):
-        rows = self.mod.parse_records('sgv\n100\n', fmt="csv")
+        rows = self.mod.parse_records("sgv\n100\n", fmt="csv")
         assert rows == [{"sgv": "100"}]
 
     def test_auto_detects_csv(self):
@@ -3385,7 +3386,7 @@ class TestParseRecords:
 
     def test_non_object_row_raises(self):
         with pytest.raises(ValueError, match="expected a JSON object"):
-            self.mod.parse_records('[42]', fmt="json")
+            self.mod.parse_records("[42]", fmt="json")
 
 
 class TestParseDateToMs:
@@ -3457,11 +3458,15 @@ class TestCoerceEntryRow:
 
     def test_cal_is_refused(self):
         with pytest.raises(ValueError, match="not supported for bulk import"):
-            self.mod.coerce_entry_row({"type": "cal", "sgv": 1, "date": 1705305600000}, row=0, device="d")
+            self.mod.coerce_entry_row(
+                {"type": "cal", "sgv": 1, "date": 1705305600000}, row=0, device="d"
+            )
 
     def test_bogus_type_refused(self):
         with pytest.raises(ValueError, match="type must be one of"):
-            self.mod.coerce_entry_row({"type": "bogus", "sgv": 1, "date": 1705305600000}, row=0, device="d")
+            self.mod.coerce_entry_row(
+                {"type": "bogus", "sgv": 1, "date": 1705305600000}, row=0, device="d"
+            )
 
     def test_value_fallback_key(self):
         rec = self.mod.coerce_entry_row({"value": 88, "date": 1705305600000}, row=0, device="d")
@@ -3510,8 +3515,12 @@ class TestCoerceTreatmentRow:
 
     def test_valid_row(self):
         rec = self.mod.coerce_treatment_row(
-            {"eventType": "Meal Bolus", "carbs": 30, "insulin": 3.0,
-             "timestamp": "2024-01-15T12:00:00Z"},
+            {
+                "eventType": "Meal Bolus",
+                "carbs": 30,
+                "insulin": 3.0,
+                "timestamp": "2024-01-15T12:00:00Z",
+            },
             row=0,
         )
         assert rec["eventType"] == "Meal Bolus"
@@ -3547,13 +3556,23 @@ class TestCoerceTreatmentRow:
     def test_invalid_glucose_type_refused(self):
         with pytest.raises(ValueError, match="invalid glucoseType"):
             self.mod.coerce_treatment_row(
-                {"eventType": "BG Check", "glucose": 90, "glucoseType": "Toe", "date": 1705305600000},
+                {
+                    "eventType": "BG Check",
+                    "glucose": 90,
+                    "glucoseType": "Toe",
+                    "date": 1705305600000,
+                },
                 row=0,
             )
 
     def test_valid_glucose_type(self):
         rec = self.mod.coerce_treatment_row(
-            {"eventType": "BG Check", "glucose": 90, "glucoseType": "Finger", "date": 1705305600000},
+            {
+                "eventType": "BG Check",
+                "glucose": 90,
+                "glucoseType": "Finger",
+                "date": 1705305600000,
+            },
             row=0,
         )
         assert rec["glucoseType"] == "Finger"
@@ -3645,9 +3664,7 @@ class TestImportUploads:
 
     def test_treatments_upload_path(self):
         rows = [
-            self.mod.coerce_treatment_row(
-                {"eventType": "Note", "date": 1705305600000 + i}, row=i
-            )
+            self.mod.coerce_treatment_row({"eventType": "Note", "date": 1705305600000 + i}, row=i)
             for i in range(3)
         ]
         calls: list[tuple] = []
@@ -3765,13 +3782,26 @@ class TestBulkImportCommands:
         capture: list = []
         runner = CliRunner()
         full_args = [
-            "--url", "https://ns.example.com", "--api-secret", "testsecret12chars", "--json",
-            "entries", "import", "--file", "-", "--format", "csv", "--apply",
+            "--url",
+            "https://ns.example.com",
+            "--api-secret",
+            "testsecret12chars",
+            "--json",
+            "entries",
+            "import",
+            "--file",
+            "-",
+            "--format",
+            "csv",
+            "--apply",
         ]
         with self._patch_posts(capture):
             result = runner.invoke(
-                mod.cli, full_args, input="sgv,dateString\n101,2024-01-15T08:00:00Z\n",
-                standalone_mode=False, catch_exceptions=True,
+                mod.cli,
+                full_args,
+                input="sgv,dateString\n101,2024-01-15T08:00:00Z\n",
+                standalone_mode=False,
+                catch_exceptions=True,
             )
         assert result.exit_code == 0, result.exception
         data = json.loads(result.output)
@@ -3828,7 +3858,9 @@ class TestBulkImportCommands:
 
     def test_treatments_unknown_event_type_warns(self, tmp_path):
         f = self._write(
-            tmp_path, "tx.json", '[{"eventType": "Dinner Time", "timestamp": "2024-01-15T12:00:00Z"}]'
+            tmp_path,
+            "tx.json",
+            '[{"eventType": "Dinner Time", "timestamp": "2024-01-15T12:00:00Z"}]',
         )
         capture: list = []
         with self._patch_posts(capture):
@@ -3885,7 +3917,7 @@ class TestProfileExport:
         assert env["records"] == recs
         assert env["exported_at"].endswith("Z")
         assert "T" in env["exported_at"]
-        assert env["version"] == "2.20.0"
+        assert env["version"] == "2.21.0"
 
     def test_export_is_read_only(self, isolated_home):
         posted = []
@@ -4001,9 +4033,7 @@ class TestCoerceProfileRecord:
             self.mod.coerce_profile_record(raw, row=0)
 
     def test_entered_by_stamped_when_missing(self):
-        rec = self.mod.coerce_profile_record(
-            self._record(), row=0, entered_by="migration-bridge"
-        )
+        rec = self.mod.coerce_profile_record(self._record(), row=0, entered_by="migration-bridge")
         assert rec["enteredBy"] == "migration-bridge"
 
     def test_existing_entered_by_not_overridden(self):
@@ -4124,9 +4154,7 @@ class TestProfileImportCommands:
 
     def test_export_empty_server_refused(self):
         with mock.patch.object(
-            __import__(
-                "cli_anything.nightscout.core.profile", fromlist=["x"]
-            ),
+            __import__("cli_anything.nightscout.core.profile", fromlist=["x"]),
             "list_profiles",
             lambda *, conn: [],
         ):
@@ -4174,7 +4202,10 @@ class TestProfileImportCommands:
         f.write_text(
             json.dumps(
                 [
-                    {"defaultProfile": "Default", "store": {"Default": {"basal": [{"time": "00:00", "value": 1}]}}},
+                    {
+                        "defaultProfile": "Default",
+                        "store": {"Default": {"basal": [{"time": "00:00", "value": 1}]}},
+                    },
                     {"store": {"X": {"basal": [{"time": "00:00", "value": 1}]}}},
                 ]
             )
@@ -4191,7 +4222,10 @@ class TestProfileImportCommands:
         f.write_text(
             json.dumps(
                 [
-                    {"defaultProfile": "Default", "store": {"Default": {"basal": [{"time": "00:00", "value": 1}]}}},
+                    {
+                        "defaultProfile": "Default",
+                        "store": {"Default": {"basal": [{"time": "00:00", "value": 1}]}},
+                    },
                     {"defaultProfile": "Bad", "store": {}},
                 ]
             )
@@ -4209,7 +4243,7 @@ class TestProfileImportCommands:
         f = tmp_path / "p.json"
         env = {
             "kind": "cli-anything-nightscout profile export",
-            "version": "2.20.0",
+            "version": "2.21.0",
             "exported_at": "2026-11-07T00:00:00.000Z",
             "count": 1,
             "records": [TestCoerceProfileRecord._record()],
@@ -4353,11 +4387,20 @@ class TestCompareWindows:
 
     def test_treatment_totals_and_deltas(self):
         base_tx = [
-            {"eventType": "Meal Bolus", "insulin": 5.0, "carbs": 60, "created_at": "2025-05-01T10:00:00.000Z"},
+            {
+                "eventType": "Meal Bolus",
+                "insulin": 5.0,
+                "carbs": 60,
+                "created_at": "2025-05-01T10:00:00.000Z",
+            },
             {"eventType": "Temp Basal", "insulin": 99, "created_at": "2025-05-01T11:00:00.000Z"},
         ]
         cur_tx = [
-            {"eventType": "Correction Bolus", "insulin": 2.0, "created_at": "2025-05-08T10:00:00.000Z"},
+            {
+                "eventType": "Correction Bolus",
+                "insulin": 2.0,
+                "created_at": "2025-05-08T10:00:00.000Z",
+            },
         ]
         base = self._entries([100, 110])
         cur = self._entries([105, 115], day_iso="2025-05-08")
@@ -4405,9 +4448,7 @@ class TestCompareWindows:
         base = self._entries([100])
         cur = self._entries([110], day_iso="2025-05-08")
         assert self.report.compare_windows(base, cur)["units"] == "mg/dl"
-        assert (
-            self.report.compare_windows(base, cur, units="mmol/l")["units"] == "mmol/l"
-        )
+        assert self.report.compare_windows(base, cur, units="mmol/l")["units"] == "mmol/l"
 
     def test_pct_change_defined_even_for_tiny_baseline_mean(self):
         base = self._entries([0.5])
@@ -4657,9 +4698,7 @@ class TestExportData:
         assert "undated_floor" in env["filters"]
         assert "find[date][$gte]" in fake.requests[0]
 
-    def test_export_entries_explicit_window_skips_floor_and_echoes_filters(
-        self, monkeypatch
-    ):
+    def test_export_entries_explicit_window_skips_floor_and_echoes_filters(self, monkeypatch):
         recs = self._entries(4)
         fake = self._NewestFirstFake(recs)
         monkeypatch.setattr(self.export_mod, "_fetch_page", fake)
@@ -4698,9 +4737,7 @@ class TestExportData:
         assert env["kind"] == self.export_mod.TREATMENT_EXPORT_KIND
         assert env["count"] == 3  # the even-indexed eventType filter matched
         assert env["filters"]["event_type"] == "Meal Bolus"
-        assert all(
-            r["eventType"] == "Meal Bolus" for r in env["records"]
-        )
+        assert all(r["eventType"] == "Meal Bolus" for r in env["records"])
         # treatments carry no undated floor (no 4-day window server-side)
         assert "undated_floor" not in env["filters"]
 
@@ -4760,7 +4797,7 @@ class TestExportData:
         recs = self._entries(3)
         env = {
             "kind": self.export_mod.ENTRY_EXPORT_KIND,
-            "version": "2.20.0",
+            "version": "2.21.0",
             "count": 3,
             "records": recs,
         }
@@ -4950,15 +4987,16 @@ class TestMealsCore:
     def test_outcome_sparse_capture_warns(self):
         start = _meals_dt.datetime(2026, 6, 1, 18, 0, tzinfo=_UTC)
         # 5 readings spread over a 3 h window = 25 min cadence vs 5 expected
-        entries = [self._reading(start + _meals_dt.timedelta(minutes=30 * i), 140 + i) for i in range(5)]
+        entries = [
+            self._reading(start + _meals_dt.timedelta(minutes=30 * i), 140 + i) for i in range(5)
+        ]
         outcome, warnings = self._outcome(entries, start, window_hours=3)
         assert any("sparse CGM capture" in w for w in warnings)
 
     def test_outcome_reads_only_after_meal_start(self):
         start = _meals_dt.datetime(2026, 6, 1, 18, 0, tzinfo=_UTC)
         before = [
-            self._reading(start - _meals_dt.timedelta(minutes=5 * (i + 1)), 400)
-            for i in range(6)
+            self._reading(start - _meals_dt.timedelta(minutes=5 * (i + 1)), 400) for i in range(6)
         ]
         outcome, _ = self._outcome(before, start)
         assert outcome["found"] is False
@@ -5026,20 +5064,28 @@ class TestMealsCommand:
 
         from cli_anything.nightscout import nightscout_cli as mod
 
-        entries = entries if entries is not None else [
-            {"type": "sgv", "sgv": 120, "dateString": "2026-06-01T17:40:00.000Z"},
-            {"type": "sgv", "sgv": 130, "dateString": "2026-06-01T17:45:00.000Z"},
-            {"type": "sgv", "sgv": 200, "dateString": "2026-06-01T18:30:00.000Z"},
-            {"type": "sgv", "sgv": 240, "dateString": "2026-06-01T20:00:00.000Z"},
-        ]
-        txs = txs if txs is not None else [
-            {
-                "eventType": "Meal Bolus",
-                "carbs": 45,
-                "insulin": 2.0,
-                "created_at": "2026-06-01T17:45:00.000Z",
-            },
-        ]
+        entries = (
+            entries
+            if entries is not None
+            else [
+                {"type": "sgv", "sgv": 120, "dateString": "2026-06-01T17:40:00.000Z"},
+                {"type": "sgv", "sgv": 130, "dateString": "2026-06-01T17:45:00.000Z"},
+                {"type": "sgv", "sgv": 200, "dateString": "2026-06-01T18:30:00.000Z"},
+                {"type": "sgv", "sgv": 240, "dateString": "2026-06-01T20:00:00.000Z"},
+            ]
+        )
+        txs = (
+            txs
+            if txs is not None
+            else [
+                {
+                    "eventType": "Meal Bolus",
+                    "carbs": 45,
+                    "insulin": 2.0,
+                    "created_at": "2026-06-01T17:45:00.000Z",
+                },
+            ]
+        )
         runner = CliRunner()
         full_args = ["--url", "https://ns.example.com", "--api-secret", "testsecret12chars"]
         full_args += ["--json"] if as_json else []
@@ -5115,3 +5161,285 @@ class TestMealsCommand:
         assert data["units"] == "mmol/l"
         g = data["meals"][0]["glucose"]
         assert g["start_mmol"] == pytest.approx(g["start_mgdl"] / 18.0, abs=0.05)
+
+
+# ─── pair-based variability report (v2.21.0 `report variability`) ──────────
+
+
+class TestVariabilityCore:
+    """Pure functions in core/variability.py — CONGA + MODD pair metrics."""
+
+    def setup_method(self):
+        from cli_anything.nightscout.core import variability as variability_mod
+
+        self.mod = variability_mod
+
+    def _reading(self, ts, sgv, epoch_only=False):
+        if epoch_only:
+            return {"type": "sgv", "sgv": sgv, "date": int(ts.timestamp() * 1000)}
+        return {
+            "type": "sgv",
+            "sgv": sgv,
+            "dateString": ts.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+        }
+
+    def _day(self, day, values, hour0=10, **kwargs):
+        """Hourly readings starting ``day`` at ``hour0`` o'clock."""
+        base = _meals_dt.datetime.strptime(f"2026-06-{day}", "%Y-%m-%d").replace(tzinfo=_UTC)
+        return [
+            self._reading(base + _meals_dt.timedelta(hours=hour0 + i), v, **kwargs)
+            for i, v in enumerate(values)
+        ]
+
+    # -- CONGA ------------------------------------------------------------
+
+    def test_conga_exact_pairs_mean_and_sd(self):
+        # h10:100 h11:110 h12:160 h13:120 h14:170 → CONGA-2 diffs: 60, 10, 10
+        entries = self._day(1, [100, 110, 160, 120, 170])
+        res = self.mod.build_variability(entries)
+        conga = res["conga"]
+        assert conga["found"] is True
+        assert conga["pairs"] == 3
+        assert conga["mean_mgdl"] == pytest.approx(80.0 / 3.0, abs=0.01)
+        assert conga["sd_mgdl"] == pytest.approx(statistics.pstdev([60.0, 10.0, 10.0]), abs=0.01)
+
+    def test_conga_signed_differences_not_absolute(self):
+        # falling readings give signed deltas; CONGA keeps the sign, MODD does not
+        entries = self._day(1, [100, 170, 160, 100, 60, 20])
+        res = self.mod.build_variability(entries)
+        conga, modd = res["conga"], res["modd"]
+        assert conga["found"] is True
+        # CONGA-2 diffs: 60, −70, −100, −80 — signed, never clipped to 0
+        assert conga["mean_mgdl"] == pytest.approx(-47.5, abs=0.01)
+        assert conga["sd_mgdl"] == pytest.approx(
+            statistics.pstdev([60.0, -70.0, -100.0, -80.0]), abs=0.01
+        )
+        # a single day has no 24 h partners: MODD is unknown, not 0
+        assert modd["found"] is False
+
+    def test_conga_horizon_selection(self):
+        entries = self._day(1, [100, 110, 160, 120, 170])
+        res3 = self.mod.build_variability(entries, hours=3)
+        # CONGA-3 diffs: h13−h10=20, h14−h11=10 → 2 pairs → not found
+        assert res3["conga"]["pairs"] == 2
+        assert res3["conga"]["found"] is False
+        assert res3["hours"] == 3
+
+    def test_empty_window_found_false_never_zero(self):
+        res = self.mod.build_variability([])
+        assert res["found"] is False
+        assert res["readings"] == 0
+        assert res["conga"]["found"] is False and res["conga"]["pairs"] == 0
+        assert any("no valid sgv readings" in w for w in res["warnings"])
+
+    def test_few_pairs_left_not_found_with_warning(self):
+        entries = self._day(1, [100, 110, 160])  # CONGA-2 → 1 pair, MODD → 0
+        res = self.mod.build_variability(entries)
+        assert res["conga"]["found"] is False
+        assert res["conga"]["mean_mgdl"] is None
+        assert any("CONGA" in w and "not-found" in w for w in res["warnings"])
+
+    # -- MODD -------------------------------------------------------------
+
+    def test_modd_pairs_day_vs_day_mean_of_absolute(self):
+        day1 = self._day(1, [100, 110, 160, 120, 170])
+        day2 = self._day(2, [110, 130, 170, 110, 160])
+        res = self.mod.build_variability(day1 + day2)
+        modd = res["modd"]
+        assert modd["found"] is True
+        assert modd["pairs"] == 5  # each day-2 hour pairs with its day-1 twin
+        assert modd["mean_mgdl"] == pytest.approx(12.0, abs=0.01)
+
+    # -- pairing rules ------------------------------------------------------
+
+    def test_partner_outside_tolerance_is_not_paired(self):
+        base = _meals_dt.datetime(2026, 6, 1, 10, 0, tzinfo=_UTC)
+        entries = [
+            self._reading(base, 100),
+            self._reading(base + _meals_dt.timedelta(minutes=7), 105),  # CONGA-2 partner? no
+            self._reading(base + _meals_dt.timedelta(hours=2), 130),
+            self._reading(
+                base + _meals_dt.timedelta(hours=2) + _meals_dt.timedelta(minutes=7), 140
+            ),
+        ]
+        res = self.mod.build_variability(entries, tolerance_minutes=5)
+        # 10:02h target 10:00: candidates 10:00 (exact) and 10:07 (7 min off)
+        # → exact one. 12:07 target 10:07: 10:07 exact → both currents pair.
+        assert res["conga"]["pairs"] == 2
+
+    def test_partner_within_tolerance_is_paired(self):
+        base = _meals_dt.datetime(2026, 6, 1, 10, 0, tzinfo=_UTC)
+
+        def at(delta_min, sgv):
+            return self._reading(base + _meals_dt.timedelta(minutes=delta_min), sgv)
+
+        entries = [at(0, 100), at(4, 105), at(120, 130), at(124, 141), at(240, 150), at(244, 160)]
+        res = self.mod.build_variability(entries, tolerance_minutes=5)
+        # 12:00 target 10:00 → 10:00 exact (30); 12:04 target 10:04 → 10:04 (36);
+        # 14:00 target 12:00 → 12:00 exact (20); 14:04 target 12:04 → 12:04 (19)
+        assert res["conga"]["pairs"] == 4
+        assert res["conga"]["mean_mgdl"] == pytest.approx(26.25, abs=0.01)
+
+    def test_closest_partner_wins(self):
+        base = _meals_dt.datetime(2026, 6, 1, 10, 0, tzinfo=_UTC)
+        entries = [
+            self._reading(base, 100),
+            self._reading(base + _meals_dt.timedelta(minutes=3, seconds=30), 95),
+            self._reading(base + _meals_dt.timedelta(hours=2, minutes=3), 130),
+            self._reading(base + _meals_dt.timedelta(hours=4, minutes=3), 140),
+        ]
+        typed = self.mod._typed_readings(entries, "mg/dl")
+        diffs = self.mod._pair_differences(
+            typed, _meals_dt.timedelta(hours=2), _meals_dt.timedelta(minutes=5)
+        )
+        # target 10:03: candidates 10:00 (3.0 min) and 10:03.5 (0.5 min) → closest wins (35)
+        # the second current (14:03) finds the exact 12:03 partner → diff 10
+        assert diffs == pytest.approx([35.0, 10.0])
+
+    def test_epoch_ms_dates_parse_like_date_strings(self):
+        a = self._day(1, [100, 110, 160, 120, 170])
+        b = self._day(1, [100, 110, 160, 120, 170], epoch_only=True)
+        ra = self.mod.build_variability(a)["conga"]
+        rb = self.mod.build_variability(b)["conga"]
+        assert ra == rb
+
+    def test_non_sgv_and_unreadable_entries_are_filtered(self):
+        base = _meals_dt.datetime(2026, 6, 1, 10, 0, tzinfo=_UTC)
+        entries = [
+            {"type": "mbg", "mbg": 120, "dateString": "2026-06-01T10:00:00.000Z"},
+            {"type": "sgv", "sgv": None, "dateString": "2026-06-01T11:00:00.000Z"},
+            {"type": "sgv", "sgv": 100},
+        ]
+        res = self.mod.build_variability(entries)
+        assert res["readings"] == 0
+        assert res["found"] is False
+
+    # -- units / validation -------------------------------------------------
+
+    def test_mmol_twins_added_on_found_metrics(self):
+        from cli_anything.nightscout.core.report import MMOL_TO_MGDL
+
+        entries = self._day(1, [100, 110, 160, 120, 170]) + self._day(2, [110, 130, 170, 110, 160])
+        res = self.mod.build_variability(entries, units="mmol")
+        assert res["units"] == "mmol/l"
+        assert res["modd"]["mean_mmol"] == pytest.approx(
+            res["modd"]["mean_mgdl"] / MMOL_TO_MGDL, abs=0.02
+        )
+        assert res["conga"]["sd_mmol"] == pytest.approx(
+            res["conga"]["sd_mgdl"] / MMOL_TO_MGDL, abs=0.02
+        )
+        # mg/dL fields are still present alongside the twins
+        assert res["modd"]["mean_mgdl"] == pytest.approx(12.0, abs=0.02)
+
+    def test_invalid_hours_and_tolerance_raise(self):
+        entries = self._day(1, [100, 110, 160, 120, 170])
+        with pytest.raises(ValueError):
+            self.mod.build_variability(entries, hours=13)
+        with pytest.raises(ValueError):
+            self.mod.build_variability(entries, hours=0)
+        with pytest.raises(ValueError):
+            self.mod.build_variability(entries, tolerance_minutes=0)
+
+    def test_short_window_and_day_span_warn(self):
+        # 5 readings over 4 h: CONGA pairs exist, MODD cannot reach a previous day
+        entries = self._day(1, [100, 110, 160, 120, 170])
+        res = self.mod.build_variability(entries)
+        assert any("under 24 h" in w for w in res["warnings"])
+        assert res["last_reading"] >= res["first_reading"]
+
+    def test_payload_echoes_options(self):
+        entries = self._day(1, [100, 110, 160, 120, 170])
+        res = self.mod.build_variability(entries, hours=4, tolerance_minutes=10)
+        assert res["hours"] == 4
+        assert res["tolerance_minutes"] == 10
+        assert res["conga"]["pairs"] == 1  # only h14↔h10 survives at this horizon
+
+
+class TestVariabilityCommand:
+    """CLI wiring for `report variability` with the server fetch mocked out."""
+
+    def _invoke(self, args, as_json=True, entries=None):
+        from click.testing import CliRunner
+
+        from cli_anything.nightscout import nightscout_cli as mod
+
+        day1 = _meals_dt.datetime(2026, 6, 1, 10, 0, tzinfo=_UTC)
+        day2 = _meals_dt.datetime(2026, 6, 2, 10, 0, tzinfo=_UTC)
+        default = [
+            {
+                "type": "sgv",
+                "sgv": v,
+                "dateString": (day1 + _meals_dt.timedelta(hours=i)).strftime(
+                    "%Y-%m-%dT%H:%M:%S.000Z"
+                ),
+            }
+            for i, v in enumerate([100, 110, 160, 120, 170])
+        ] + [
+            {
+                "type": "sgv",
+                "sgv": v,
+                "dateString": (day2 + _meals_dt.timedelta(hours=i)).strftime(
+                    "%Y-%m-%dT%H:%M:%S.000Z"
+                ),
+            }
+            for i, v in enumerate([110, 130, 170, 110, 160])
+        ]
+        entries = entries if entries is not None else default
+        runner = CliRunner()
+        full_args = ["--url", "https://ns.example.com", "--api-secret", "testsecret12chars"]
+        full_args += ["--json"] if as_json else []
+        full_args += args
+        with mock.patch.object(mod.entries_mod, "list_entries", return_value=entries) as sg_mock:
+            result = runner.invoke(mod.cli, full_args, standalone_mode=False, catch_exceptions=True)
+        return result, sg_mock
+
+    def test_json_shape_reads_values(self):
+        result, sg = self._invoke(["report", "variability", "--days", "3"])
+        assert result.exit_code == 0, result.exception
+        data = json.loads(result.output)
+        assert data["found"] is True
+        assert data["readings"] == 10
+        assert data["hours"] == 2 and data["tolerance_minutes"] == 5
+        assert data["conga"]["found"] is True and data["conga"]["pairs"] == 6
+        assert data["modd"]["found"] is True and data["modd"]["pairs"] == 5
+        assert data["units"] == "mg/dl"
+        assert sg.call_args.kwargs["type_"] == "sgv"
+        assert sg.call_args.kwargs["count"] == 100000
+
+    def test_human_mode_renders_both_metrics(self):
+        result, *_ = self._invoke(["report", "variability"], as_json=False)
+        assert result.exit_code == 0, result.exception
+        assert "CONGA-2h" in result.output
+        assert "MODD" in result.output
+        assert "pairs" in result.output
+
+    def test_empty_entries_found_false(self):
+        result, *_ = self._invoke(["report", "variability"], entries=[])
+        assert result.exit_code == 0, result.exception
+        data = json.loads(result.output)
+        assert data["found"] is False
+        assert any("no valid sgv readings" in w for w in data["warnings"])
+
+    def test_days_below_two_rejected(self):
+        result, *_ = self._invoke(["report", "variability", "--days", "1"])
+        assert result.exit_code in (1, 2)
+        assert "at least 2" in str(result.exception)
+
+    def test_hours_range_rejected(self):
+        result, *_ = self._invoke(["report", "variability", "--hours", "13"])
+        assert result.exit_code != 0
+
+    def test_hours_horizon_forwarded(self):
+        result, *_ = self._invoke(["report", "variability", "--hours", "6"])
+        assert result.exit_code == 0, result.exception
+        data = json.loads(result.output)
+        assert data["hours"] == 6
+
+    def test_mmol_units_flag(self):
+        result, *_ = self._invoke(["report", "variability", "--units", "mmol"])
+        assert result.exit_code == 0, result.exception
+        data = json.loads(result.output)
+        assert data["units"] == "mmol/l"
+        assert data["modd"]["mean_mmol"] == pytest.approx(
+            data["modd"]["mean_mgdl"] / 18.0, abs=0.05
+        )

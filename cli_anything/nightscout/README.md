@@ -622,6 +622,39 @@ Honesty rails: a meal with no CGM in its window is `glucose.found: false`
 warns instead of quoting small-n percentages. Run `report data-quality`
 first when capture looks thin.
 
+### Pair-based variability: CONGA and MODD (v2.21.0+)
+
+`report variability` adds the two time-pairing glycemic-variability
+metrics that MAGE / CV / LBGI / HBGI do not cover — they score how
+*predictable* the glucose is, not how big the swings are:
+
+```bash
+# CONGA-2h + MODD over the last 14 days (JSON for agents)
+cli-anything-nightscout --json report variability
+
+# A 6-hour CONGA horizon and a tighter pairing tolerance
+cli-anything-nightscout --json report variability --hours 6 --tolerance-minutes 1
+
+# mmol output over a short window
+cli-anything-nightscout report variability --days 3 --units mmol
+```
+
+- **CONGA-`--hours`** (default 2) pairs every reading with the reading
+  closest to that many hours earlier (within `--tolerance-minutes`,
+  default 5) and reports the mean and SD of the *signed* differences —
+  high CONGA-SD means the same clock hour looks different from n hours
+  ago. Partners are reused across readings: that is the "continuous
+  overlapping" in the name.
+- **MODD** (always 24 h) reports the mean of the *absolute* day-vs-day
+  differences — high MODD means consecutive days disagree at the same
+  time of day.
+
+Honesty rails: a metric with fewer than 3 pairs is `found: false` with no
+number — a 2-pair SD is noise, never quoted; an empty window warns "no
+valid sgv readings"; the pair count is always echoed next to each metric
+because the first `--hours` of the window cannot find a partner inside the
+fetched window. Run `report data-quality` first when capture looks thin.
+
 ### Dry-run is network-safe (v2.1.0+)
 
 `--dry-run` now describes the request without sending it — every mutating
@@ -681,7 +714,7 @@ cli-anything-nightscout session info
 | `notifications` | Alarm `ack` + `admin` notices |
 | `activity` | Activity / exercise records — API v3 (`latest`, `list`, `get`, `add`, `delete`) |
 | `food` | Food database (`list`, `quickpicks`, `regular`, `add`, `update`, `delete`) |
-| `report` | Computed reports: `tir`, `summary`, `daily`, `gmi`, `agp`, `distribution`, `intraday`, `hypos`, `mage`, `risk`, `by-weekday`, `excursions`, `excursions-by-hour`, `tdd` (`--include-basal` for a true TDD), `basal`, `meals` (per-meal CGM outcome, v2.20.0+), plus composed snapshots `sensor-life`, `iob-cob`, `device-health`, `ages`, the closed-loop history `loop`, the one-day snapshot `day`, the multi-day `logbook`, and the trustworthiness pair `data-quality` + `accuracy` |
+| `report` | Computed reports: `tir`, `summary`, `daily`, `gmi`, `agp`, `distribution`, `intraday`, `hypos`, `mage`, `risk`, `by-weekday`, `excursions`, `excursions-by-hour`, `tdd` (`--include-basal` for a true TDD), `basal`, `variability` (CONGA + MODD, v2.21.0+), `meals` (per-meal CGM outcome, v2.20.0+), plus composed snapshots `sensor-life`, `iob-cob`, `device-health`, `ages`, the closed-loop history `loop`, the one-day snapshot `day`, the multi-day `logbook`, and the trustworthiness pair `data-quality` + `accuracy` |
 | `v3` | Generic CRUD + sync over any v3 collection (`list`, `get`, `create`, `update`, `patch`, `delete`, `search`, `history`) |
 | `watch` | Real-time entries/treatments via socket.io (needs `pip install '.[watch]'`) |
 | `session` | Session state (`info`, `save`, `load`, `clear`) |

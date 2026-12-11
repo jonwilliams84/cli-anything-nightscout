@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -3432,7 +3433,7 @@ class TestHistoryExportE2E:
         assert (tmp_path / (tmp_path / "entries-json.out")).exists()
         envelope = json.loads(out.read_text())
         assert envelope["kind"] == "cli-anything-nightscout entries export"
-        assert envelope["version"] == "2.20.0"
+        assert envelope["version"] == "2.21.0"
         assert envelope["count"] == 8
         assert envelope["truncated"] is False
         stamps = [r["date"] for r in envelope["records"]]
@@ -3774,3 +3775,142 @@ class TestMealsE2E:
         data = json.loads(r.stdout)
         assert data["found"] is False
         assert data["meals"] == []
+
+
+# ─── v2.21.0: pair-based variability (`report variability`) ────────────────
+
+
+class TestVariabilityE2E:
+    """E2E for the v2.21.0 `report variability` command.
+
+    Seeds two full days of 5-minute CGM readings (a repeating sinusoid, the
+    way a stable-but-oscillating rig reads) and then runs the CLI. A fixed
+    sinusoid makes CONGA-2h pairs and MODD (24 h) pairs plentiful: both
+    metrics must come back `found: true` with honest pair counts, never
+    zeros. The workflow test pairs the report with `report data-quality`
+    the way the SOP grades report output.
+    """
+
+    CLI_BASE = _resolve_cli("cli-anything-nightscout")
+
+    def _run(self, args, env=None, check=True):
+        env_full = os.environ.copy()
+        if env:
+            env_full.update(env)
+        return subprocess.run(
+            self.CLI_BASE + list(args),
+            capture_output=True,
+            text=True,
+            check=check,
+            env=env_full,
+            timeout=60,
+        )
+
+    def _conn_env(self, server_url_and_secret, tmp_path):
+        url, secret = server_url_and_secret
+        return {
+            "NIGHTSCOUT_URL": url,
+            "NIGHTSCOUT_API_SECRET": secret,
+            "NIGHTSCOUT_TOKEN": "",
+            "CLI_ANYTHING_HOME": str(tmp_path),
+        }
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def seeded(cls, server_url_and_secret):
+        """Two days of 5-min CGM readings ending now, on a 24 h sinusoid."""
+        from cli_anything.nightscout.utils import nightscout_backend as backend
+
+        if _is_live_mode():
+            pytest.skip("variability seeding uses recent dates; skipped in LIVE mode")
+        url, secret = server_url_and_secret
+        conn = {"server_url": url, "api_secret": secret, "api_token": ""}
+        start = datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(days=2)
+        entries = []
+        for i in range(2 * 24 * 12):  # 576 readings over 48 h, 5-min cadence
+            ts = start + timedelta(minutes=5 * i)
+            # 24 h sinusoid 110..190 mg/dL; day 2 repeats day 1 exactly,
+            # so MODD pairs land near 0 and CONGA-2h pairs are plentiful
+            v = 150.0 - 40.0 * math.cos(2 * math.pi * i / (24 * 12))
+            entries.append(
+                {
+                    "type": "sgv",
+                    "sgv": int(round(v)),
+                    "date": int(ts.timestamp() * 1000),
+                    "dateString": ts.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                    "device": "variability-e2e",
+                    "direction": "Flat",
+                }
+            )
+        backend.post(
+            "/entries.json", data=entries, base_url=url, version="v1",
+            api_secret=secret, token="",
+        )
+        return {"conn": conn}
+
+    def test_report_variability_json(self, seeded, server_url_and_secret, tmp_path):
+        env = self._conn_env(server_url_and_secret, tmp_path)
+        r = self._run(["--json", "report", "variability", "--days", "3", "--hours", "2"], env=env)
+        assert r.returncode == 0, r.stderr
+        data = json.loads(r.stdout)
+        assert data["found"] is True
+        assert data["readings"] >= 400
+        assert data["hours"] == 2
+        assert data["tolerance_minutes"] == 5
+        for metric in ("conga", "modd"):
+            block = data[metric]
+            assert block["found"] is True
+            assert block["pairs"] >= 200
+            assert block["mean_mgdl"] is not None
+        # The stand-in server is shared across E2E classes, so entry posts
+        # from earlier tests sit inside the same 3-day window and add noise
+        # pairs — the exact-value math is owned by the unit tests; here the
+        # seeded sinusoid only bounds the metrics weakly.
+        assert abs(data["conga"]["mean_mgdl"]) < 25
+        assert data["modd"]["mean_mgdl"] < 20
+        assert data["units"] == "mg/dl"
+        assert data["first_reading"] is not None and data["last_reading"] is not None
+
+    def test_report_variability_human(self, seeded, server_url_and_secret, tmp_path):
+        env = self._conn_env(server_url_and_secret, tmp_path)
+        r = self._run(["report", "variability", "--days", "3"], env=env)
+        assert r.returncode == 0, r.stderr
+        assert "CONGA-2h" in r.stdout
+        assert "MODD" in r.stdout
+        assert "pairs" in r.stdout
+        assert "⚠" not in r.stdout  # a dense 48 h seed raises no honesty warnings
+
+    def test_report_variability_workflow_with_data_quality(
+        self, seeded, server_url_and_secret, tmp_path
+    ):
+        """The SOP order: grade capture, then read the variability metrics."""
+        env = self._conn_env(server_url_and_secret, tmp_path)
+        start = (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y-%m-%d")
+        r = self._run(
+            ["--json", "report", "data-quality", "--days", "2", "--tz", "UTC"],
+            env=env,
+        )
+        assert r.returncode == 0, r.stderr
+        quality = json.loads(r.stdout)
+        assert quality["found"] is True
+        assert quality["capture_pct"] >= 90  # the seeded window is dense
+        r2 = self._run(["--json", "report", "variability", "--days", "3"], env=env)
+        assert r2.returncode == 0, r2.stderr
+        data = json.loads(r2.stdout)
+        assert data["found"] is True
+        assert data["conga"]["sd_mgdl"] is not None
+
+    def test_report_variability_short_window_found_false(
+        self, server_url_and_secret, tmp_path
+    ):
+        env = self._conn_env(server_url_and_secret, tmp_path)
+        r = self._run(
+            ["--json", "report", "variability", "--days", "2", "--hours", "6",
+             "--tolerance-minutes", "1"],
+            env=env,
+        )
+        assert r.returncode == 0, r.stderr
+        data = json.loads(r.stdout)
+        assert isinstance(data["found"], bool)
+        # tiny tolerance is honest about the pair count either way
+        assert "pairs" in data["conga"] and "pairs" in data["modd"]

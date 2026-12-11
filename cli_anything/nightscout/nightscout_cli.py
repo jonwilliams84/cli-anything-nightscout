@@ -40,12 +40,13 @@ from cli_anything.nightscout.core import sensors as sensors_mod
 from cli_anything.nightscout.core import status as status_mod
 from cli_anything.nightscout.core import treatments as treatments_mod
 from cli_anything.nightscout.core import v3 as v3_mod
+from cli_anything.nightscout.core import variability as variability_mod
 from cli_anything.nightscout.core import watch as watch_mod
 from cli_anything.nightscout.utils import nightscout_backend as backend
 from cli_anything.nightscout.utils.repl_skin import ReplSkin
 
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
-VERSION = "2.20.0"
+VERSION = "2.21.0"
 
 
 # ─── Helpers ────────────────────────────────────────────────────────────────
@@ -6327,6 +6328,109 @@ def report_meals(
         _emit(ctx, res)
         return
     _render_meals(res, units, limit)
+
+
+# ─── v2.21.0: pair-based variability (CONGA + MODD) ────────────────────────
+
+
+@report_grp.command("variability")
+@click.option("--days", default=14, type=int, help="Window size ending today (default 14).")
+@click.option(
+    "--hours",
+    default=variability_mod.DEFAULT_CONGA_HOURS,
+    type=click.IntRange(1, variability_mod.MAX_CONGA_HOURS),
+    help="CONGA horizon in hours (default 2; MODD is always 24 h).",
+)
+@click.option(
+    "--tolerance-minutes",
+    default=variability_mod.DEFAULT_TOLERANCE_MINUTES,
+    type=click.IntRange(1, 60),
+    help="Max clock-time slack when pairing readings (default 5 min).",
+)
+@click.option(
+    "--units",
+    "units_flag",
+    default=None,
+    type=click.Choice(["mg/dl", "mmol", "mmol/l"]),
+    help="Override session units for the metrics.",
+)
+@click.pass_context
+def report_variability(
+    ctx: click.Context, days: int, hours: int, tolerance_minutes: int, units_flag: str | None
+) -> None:
+    """CONGA and MODD — the pair-based glycemic variability metrics.
+
+    MAGE/summary/LBGI-HBGI score the readings; CONGA and MODD score the
+    temporal structure. Each sgv reading is paired with the reading closest
+    to `--hours` before it (CONGA, signed differences → mean + SD) and ~24 h
+    before it (MODD, mean of absolute differences). Under 3 pairs a metric
+    is `found: false` — a small-sample SD is noise, never quoted as a
+    number. Pairs only reach as far back as the fetched window, so the
+    first CONGA window before each reading is unmatched and the pair count
+    is always reported alongside the metric.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    conn = _conn(ctx)
+    _require_url(conn)
+    units = units_flag or conn.get("units", "mg/dl")
+    if days < 2:
+        raise click.ClickException(
+            "report variability: --days must be at least 2 (MODD pairs need a previous day)"
+        )
+    end = datetime.now(timezone.utc)
+    start = end - timedelta(days=days)
+    data = entries_mod.list_entries(
+        conn=conn,
+        count=100000,
+        type_="sgv",
+        date_gte=start.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+        date_lte=end.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+    )
+    res = variability_mod.build_variability(
+        data if isinstance(data, list) else [],
+        hours=hours,
+        tolerance_minutes=tolerance_minutes,
+        units=units,
+        input_units="mg/dl",
+    )
+    if _is_json(ctx):
+        _emit(ctx, res)
+        return
+    _render_variability(res, units)
+
+
+def _render_variability(res: dict[str, Any], units: str) -> None:
+    """Human rendering for `report variability` (JSON is the agent-facing output)."""
+    u = "mmol/L" if _is_mmol_units(units) else "mg/dL"
+
+    def _num(m: dict[str, Any], field: str) -> str:
+        key = f"{field}_mmol" if _is_mmol_units(units) else f"{field}_mgdl"
+        v = m.get(key)
+        if v is None:
+            key, v = f"{field}_mgdl", m.get(f"{field}_mgdl")
+        if v is None:
+            return "—"
+        return f"{v:.2f}" if _is_mmol_units(units) else f"{v:.1f}"
+
+    for w in res.get("warnings", []):
+        click.echo(f"  ⚠ {w}")
+    click.echo(
+        f"  Variability — {res['readings']} readings, tolerance ±{res['tolerance_minutes']} min"
+    )
+    conga = res["conga"]
+    if conga["found"]:
+        click.echo(
+            f"  CONGA-{res['hours']}h: SD {_num(conga, 'sd')} {u},"
+            f" mean {_num(conga, 'mean')} {u}  ({conga['pairs']} pairs)"
+        )
+    else:
+        click.echo(f"  CONGA-{res['hours']}h: insufficient pairs ({conga['pairs']})")
+    modd = res["modd"]
+    if modd["found"]:
+        click.echo(f"  MODD (24 h): {_num(modd, 'mean')} {u}  ({modd['pairs']} pairs)")
+    else:
+        click.echo(f"  MODD: insufficient pairs ({modd['pairs']})")
 
 
 if __name__ == "__main__":

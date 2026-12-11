@@ -4,6 +4,58 @@ All notable changes to `cli-anything-nightscout` are documented here.
 
 The project versions follow semver (MAJOR.MINOR.PATCH).
 
+## [2.21.0] — 2026-12-11
+
+- **New command: `report variability` — the pair-based glycemic variability
+  metrics CONGA and MODD.** The harness already scores the *readings*
+  (`summary` CV, `report mage`, `report risk` LBGI/HBGI) but had no metric
+  that scores the *temporal structure*: how repeatable the trace is
+  hour-to-hour and day-to-day. `report variability` adds both standard
+  pair metrics, computed locally from the sgv stream exactly like the
+  other reports:
+  - **CONGA-n** (Continuous Overlapping Net Glycemic Action) — each
+    reading pairs with the reading closest to n hours earlier (default
+    `--hours 2`, range 1–12; `--tolerance-minutes` slack, default 5;
+    ties pick the later of two equidistant candidates; partner reuse is
+    the "continuous overlapping" in the name). Returns the mean and SD
+    of the **signed** differences. High CONGA-SD = the same clock hour
+    looks different from n hours ago.
+  - **MODD** (Mean Of Daily Differences) — the mean of the **absolute**
+    differences against the reading ~24 h earlier. High MODD =
+    consecutive days disagree at the same time of day. Never a signed
+    mean; never confused with CONGA.
+  - **Honesty rails** (same house style as mage/meals): under 3 pairs a
+    metric is `found: false` with `mean_mgdl: null` and a warning — a
+    2-pair SD is noise, never quoted as a number. An empty window warns
+    `no valid sgv readings` instead of reporting zero variability. The
+    pair count is always echoed next to each metric because the first
+    `--hours` of the fetched window cannot find a partner inside it.
+    `--days` below 2 is refused (MODD needs a previous day).
+  - Full knob set: `--days`, `--hours`, `--tolerance-minutes`, `--units`
+    (mmol output adds `mean_mmol`/`sd_mmol` twins; server entries are
+    always read as mg/dL — the display scale never ×18s the input),
+    `--json` human/agent output split like every other report.
+- Core additions in `core/variability.py`: `_pair_differences`
+  (bisect-based nearest-partner pairing), `_pair_metric`
+  (CONGA/MODD blocks with the MIN_PAIRS rail), `build_variability`
+  (payload assembly, options echo, warnings). Pure computation — the CLI
+  fetches the sgv entries and passes them in, so every rule is
+  unit-testable without a server.
+- Version literals pinned to 2.21.0 (CLI `VERSION`, export-envelope
+  version assertions in tests).
+- Tests: **22 unit tests** (`TestVariabilityCore`: exact-pair mean/SD
+  math, signed-vs-absolute difference semantics, CONGA horizon
+  selection, tolerance in/out, nearest-partner determinism, epoch-ms vs
+  dateString parsing, empty/invalid-entry honesty, mmol twins,
+  range validation, pair-count warnings; `TestVariabilityCommand`: JSON
+  shape, human rendering, empty-window `found: false`, `--days`/`--hours`
+  validation, mmol flag) and **4 E2E tests** (`TestVariabilityE2E`: two
+  seeded days of 5-min CGM with CONGA/MODD pair counts, human output,
+  the SOP-recommended `report data-quality` → variability workflow, and
+  short-window behaviour). Docs: README `report` table row +
+  "Pair-based variability" section, NIGHTSCOUT.md SOP section,
+  SKILL.md report row + recipe row.
+
 ## [2.20.0] — 2026-12-03
 
 - **New command: `report meals` — the per-meal post-prandial outcome report.**

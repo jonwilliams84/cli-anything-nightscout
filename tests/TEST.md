@@ -1054,3 +1054,27 @@ nightscout_cli.py: report meals covered · core/meals.py: 94%
 
 Full CI gate (pytest + `ruff check` + `ruff format --check` + `bandit -ll`)
 exits 0.
+
+### Test results — 2026-12-11 (v2.21.0 — pair-based variability, `report variability`)
+
+New coverage for the variability gap: `summary` (CV), `report mage` and
+`report risk` (LBGI/HBGI) all score the *readings*; the two standard
+metrics that score the *temporal structure* — CONGA (hour-to-hour
+predictability) and MODD (day-to-day repeat) — were missing.
+`report variability` computes both from the sgv stream (`core/variability.py`:
+`_pair_differences`, `_pair_metric`, `build_variability`).
+
+| File | New tests | Scope |
+|------|-----------|-------|
+| `test_core.py` | **24** | `TestVariabilityCore` (15): exact-pair CONGA-2 mean/SD math over hourly readings; signed differences kept (falling readings → negative mean) while MODD is absolute; `--hours` horizon selection (CONGA-3 → 2 pairs → `found: false`); empty/invalid windows → `found: false` + `no valid sgv readings`, never zeros; under-MIN_PAIRS metrics left as not-found with warnings; MODD day-vs-day pairs (5 pairs, mean 12.0); tolerance gating ±5 min (7-min-off partner excluded, 4-min partner included, exact beats near); nearest-partner determinism via `_pair_differences` ([35, 10]); epoch-ms `date` vs `dateString` parsing parity; non-sgv/None-sgv filtered; mmol twins at the server divisor (`18.018`) alongside the mg/dL fields; range validation (`hours` 0/13, `tolerance_minutes 0` → ValueError); short-window + under-24 h span warnings; options echo. `TestVariabilityCommand` (9): CLI wiring over mocked fetches — JSON shape (`readings`, `hours`, `tolerance_minutes`, pair counts, `type_ "sgv"`, `count 100000`), human rendering (CONGA-2h/MODD/pairs), empty-window `found: false`, `--days 1` refused, `--hours 13` refused (IntRange), `--hours 6` forwarded, `--units mmol`. |
+| `test_full_e2e.py` | **4** | `TestVariabilityE2E` (real HTTP against the stand-in server, class-scoped seeding of two full days of 5-min CGM on a 24 h sinusoid): json payload — `found true`, ≥400 readings, both metrics found with pair counts ≥200, mmol-free mg/dL units, `first_reading`/`last_reading` echo; human output (CONGA-2h/MODD/pairs, no honesty warnings on the dense seed); the **workflow** pairing `report data-quality` (dense `capture_pct ≥ 90`) then `report variability` exactly as the SOP orders it; a short-tolerance run stays honest about pair counts. Exact-value assertions are kept loose because the stand-in server is shared with other E2E classes' entry posts. |
+
+```text
+$ /work/venv/bin/python -m pytest tests --cov=cli_anything --cov-fail-under=78 -q
+1844 passed; Total coverage: 92% (78% gate)
+
+nightscout_cli.py: report variability covered · core/variability.py: 97%
+```
+
+Full CI gate (pytest + `ruff check` + `ruff format --check` + `bandit -ll`)
+exits 0.

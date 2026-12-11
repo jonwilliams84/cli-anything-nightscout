@@ -48,7 +48,7 @@ summary) are computed locally from data the server returns.
 | `notifications` | `ack`, `admin` | Alarm acknowledgement and admin notices |
 | `activity` | `latest`, `list`, `get`, `add`, `delete` | Activity / exercise records (API v3) |
 | `food` | `list`, `quickpicks`, `regular`, `add`, `update`, `delete` | Food database |
-| `report` | `tir`, `summary`, `daily`, `gmi`, `agp`, `distribution`, `intraday`, `hypos`, `mage`, `risk`, `by-weekday`, `excursions`, `excursions-by-hour`, `sensor-life`, `iob-cob`, `tdd`, `basal`, `device-health`, `ages`, `loop`, `data-quality`, `accuracy`, `day`, `compare`, `meals` | Computed reports + composed snapshots; `day` is the one-day clinical snapshot; `compare` puts a baseline and a current window head-to-head; `meals` joins carb treatments with the post-meal CGM curve |
+| `report` | `tir`, `summary`, `daily`, `gmi`, `agp`, `distribution`, `intraday`, `hypos`, `mage`, `risk`, `by-weekday`, `excursions`, `excursions-by-hour`, `sensor-life`, `iob-cob`, `tdd`, `basal`, `device-health`, `ages`, `loop`, `data-quality`, `accuracy`, `day`, `compare`, `meals`, `variability` | Computed reports + composed snapshots; `day` is the one-day clinical snapshot; `compare` puts a baseline and a current window head-to-head; `meals` joins carb treatments with the post-meal CGM curve; `variability` is the CONGA + MODD pair-based variability pair |
 | `v3` | `list`, `get`, `create`, `update`, `patch`, `delete`, `search`, `history` | Generic CRUD + sync over any v3 collection |
 | `watch` | (socket.io) | Real-time entries/treatments stream (needs `pip install '.[watch]'`) |
 | `session` | `info`, `save`, `load`, `clear` | Session state and last-fetched cache |
@@ -685,6 +685,46 @@ with honest skip warnings), `meal_outcome` (per-meal glucose outcome),
 `build_meals` (payload assembly, totals, options echo, mmol twins). Pure
 computation — the CLI fetches the CGM + treatment lists and passes them in,
 so every rule is unit-testable without a server.
+
+## Pair-based variability (v2.21.0+)
+
+MAGE, CV and the LBGI/HBGI risk indices all score the *readings*. CONGA
+and MODD score the *temporal structure*: how repeatable the CGM trace is
+hour-to-hour and day-to-day. One command computes both from the sgv
+stream: `report variability`.
+
+- **`report variability [--days N] [--hours H] [--tolerance-minutes M]
+  [--units U]`** — `--hours` is the CONGA horizon (default 2, range 1–12);
+  `--tolerance-minutes` (default 5) is the clock-time slack when matching
+  a partner reading.
+- **CONGA-n** (Continuous Overlapping Net Glycemic Action): every reading
+  pairs with the reading closest to exactly n hours earlier (ties pick the
+  later of two equidistant candidates; partners may be reused — that is
+  the "continuous overlapping"). `conga.mean_mgdl` / `conga.sd_mgdl` are
+  the mean and population SD of the **signed** differences. High
+  CONGA-SD = the same clock hour looks different from n hours ago.
+- **MODD** (Mean Of Daily Differences): `modd.mean_mgdl` is the mean of
+  the **absolute** differences against the reading ~24 h earlier. High
+  MODD = consecutive days disagree at the same time of day. MODD's
+  horizon is fixed at 24 h; only CONGA takes `--hours`.
+- **Honesty rails**: under 3 pairs a metric block is `found: false` with
+  `mean_mgdl: null` and a `warnings` entry — a 2-pair SD is noise, never
+  quoted. An empty window warns `no valid sgv readings`. The pair count
+  is always echoed next to each metric: the first `--hours` of the
+  fetched window cannot find a partner inside it, so pairs under-count
+  slightly and the count lets the agent weigh the metric. `readings` is
+  the number of valid sgv values; `first_reading`/`last_reading` echo the
+  span actually paired over. `--days` below 2 is refused — MODD needs a
+  previous day.
+- mmol output (`--units mmol` or session units) adds `mean_mmol` /
+  `sd_mmol` twins; server entries are always read as mg/dL regardless of
+  the display scale.
+
+Core functions in `core/variability.py`: `_typed_readings` + `_pair_differences`
+(bisect-based nearest-partner pairing), `_pair_metric` (CONGA/MODD blocks with
+the MIN_PAIRS rail), `build_variability` (payload assembly + warnings). Pure
+computation — the CLI fetches the sgv entries and passes them in, so every
+rule is unit-testable without a server.
 
 ## Auth resolution order (highest precedence first)
 

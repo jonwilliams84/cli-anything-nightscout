@@ -48,7 +48,7 @@ summary) are computed locally from data the server returns.
 | `notifications` | `ack`, `admin` | Alarm acknowledgement and admin notices |
 | `activity` | `latest`, `list`, `get`, `add`, `delete` | Activity / exercise records (API v3) |
 | `food` | `list`, `quickpicks`, `regular`, `add`, `update`, `delete` | Food database |
-| `report` | `tir`, `summary`, `daily`, `gmi`, `agp`, `distribution`, `intraday`, `hypos`, `mage`, `risk`, `by-weekday`, `excursions`, `excursions-by-hour`, `sensor-life`, `iob-cob`, `tdd`, `basal`, `device-health`, `ages`, `loop`, `data-quality`, `accuracy`, `day`, `compare`, `meals`, `variability` | Computed reports + composed snapshots; `day` is the one-day clinical snapshot; `compare` puts a baseline and a current window head-to-head; `meals` joins carb treatments with the post-meal CGM curve; `variability` is the CONGA + MODD pair-based variability pair |
+| `report` | `tir`, `summary`, `daily`, `gmi`, `agp`, `distribution`, `intraday`, `hypos`, `mage`, `risk`, `by-weekday`, `excursions`, `excursions-by-hour`, `sensor-life`, `iob-cob`, `tdd`, `basal`, `device-health`, `ages`, `loop`, `data-quality`, `accuracy`, `day`, `compare`, `meals`, `variability`, `boluses` | Computed reports + composed snapshots; `day` is the one-day clinical snapshot; `compare` puts a baseline and a current window head-to-head; `meals` joins carb treatments with the post-meal CGM curve; `variability` is the CONGA + MODD pair-based variability pair; `boluses` is the dose-set behavior view |
 | `v3` | `list`, `get`, `create`, `update`, `patch`, `delete`, `search`, `history` | Generic CRUD + sync over any v3 collection |
 | `watch` | (socket.io) | Real-time entries/treatments stream (needs `pip install '.[watch]'`) |
 | `session` | `info`, `save`, `load`, `clear` | Session state and last-fetched cache |
@@ -725,6 +725,49 @@ Core functions in `core/variability.py`: `_typed_readings` + `_pair_differences`
 the MIN_PAIRS rail), `build_variability` (payload assembly + warnings). Pure
 computation — the CLI fetches the sgv entries and passes them in, so every
 rule is unit-testable without a server.
+
+## Bolus behavior (v2.22.0+)
+
+`report tdd` gives per-day insulin totals and `report meals` says what a
+meal did to glucose — but the bolus **doses themselves** were invisible:
+how big they are, how they spread over the day, how much volume is meal
+boluses vs carb-free corrections, how many are dual-wave. `report boluses`
+aggregates the treatment list locally into that dosing-behavior view.
+
+- **`report boluses [--days N] [--from YYYY-MM-DD --to YYYY-MM-DD]
+  [--tz Z] [--top K]`** — fetches the treatment list for the window and
+  echoes dose-set statistics, classification, distribution and extremes.
+- **Dose set** — only bolus-type records with a positive `insulin` count,
+  the same vocabulary `report tdd` uses (a `Temp Basal` is a rate, never
+  a dose). For combo/dual-wave records the care portal stores the
+  immediate part in `insulin` and the *whole* delivered amount in
+  `enteredinsulin` — the whole amount wins, so a 50/50 6 U dual-wave is
+  one 6 U dose here, not 3 U.
+- **Payload** — `bolus_count`, `total_units`, `mean_units`,
+  `median_units`, `min_units`, `max_units`, `std_units` (population SD;
+  `null` under 2 doses), `days_with_bolus`, `first_bolus`/`last_bolus`;
+  `with_carbs` (count, total units, total carbs, `mean_g_per_unit`),
+  `corrections` (carb-free doses, `count_pct`); `by_type` (per eventType:
+  count, total, mean — sorted by total); `by_time` (the four
+  night/morning/afternoon/evening buckets at the `--tz` zone, with zeros
+  meaning *no boluses in that slot of this window*, not missing data);
+  `largest` (top `--top` doses with time, units, carbs, event type) and
+  `extended` (dual-wave count/total/max duration, `found: false` when no
+  record carries the evidence).
+- **Honesty rails** — an empty window is `found: false` with a
+  `bolus behavior is unknown, not zero` warning; undated bolus records
+  are skipped *and counted* in `warnings` (a dose without a time cannot
+  sit in a window or an hour bucket). No glucose and no mmol scale here:
+  the numbers are insulin Units and carb grams, so there is no
+  `--units` knob.
+- Pairs naturally with `report tdd --include-basal` (totals incl. basal)
+  and `report meals` (what those boluses did to glucose).
+
+Core functions in `core/boluses.py`: `_extended_dose` (whole-dose
+resolution + dual-wave detection), `collect_boluses` (dose set + warnings),
+`build_boluses` (payload assembly). Pure computation — the CLI fetches the
+treatments and passes them in, so every rule is unit-testable without a
+server.
 
 ## Auth resolution order (highest precedence first)
 

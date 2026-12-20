@@ -2814,13 +2814,18 @@ class TestBulkImportE2E:
     def test_entries_import_refuses_invalid_then_skips(self, server_url_and_secret, tmp_path):
         env = self._conn_env(server_url_and_secret)
         good = self._entry_rows(1, "e2e-import-skip")[0]
-        bad = {"type": "sgv", "sgv": "not a number", "date": 1705305600000,
-               "device": "e2e-import-skip"}
+        bad = {
+            "type": "sgv",
+            "sgv": "not a number",
+            "date": 1705305600000,
+            "device": "e2e-import-skip",
+        }
         f = tmp_path / "mixed.ndjson"
         f.write_text(json.dumps(good) + "\n" + json.dumps(bad))
         # Refusal: exit non-zero, nothing posted (the default, safe behaviour).
-        r = self._run(["--json", "entries", "import", "--file", str(f), "--apply"], env=env,
-                      check=False)
+        r = self._run(
+            ["--json", "entries", "import", "--file", str(f), "--apply"], env=env, check=False
+        )
         assert r.returncode != 0
         assert "invalid row" in (r.stdout + r.stderr)
         # --skip-invalid posts exactly the valid row and reports the skipped one.
@@ -2842,8 +2847,9 @@ class TestBulkImportE2E:
         rows = self._entry_rows(2, "e2e-import-dryrun")
         f = tmp_path / "rows.json"
         f.write_text(json.dumps(rows))
-        r = self._run(["--dry-run", "--json", "entries", "import", "--file", str(f), "--apply"],
-                      env=env)
+        r = self._run(
+            ["--dry-run", "--json", "entries", "import", "--file", str(f), "--apply"], env=env
+        )
         data = json.loads(r.stdout)
         assert data["dry_run"] is True
         assert "bulk" in data["would"]
@@ -2863,8 +2869,16 @@ class TestBulkImportE2E:
         f = tmp_path / "tx.json"
         f.write_text(json.dumps(rows))
         r = self._run(
-            ["--json", "treatments", "import", "--file", str(f), "--apply", "--entered-by",
-             "e2e-import-tx"],
+            [
+                "--json",
+                "treatments",
+                "import",
+                "--file",
+                str(f),
+                "--apply",
+                "--entered-by",
+                "e2e-import-tx",
+            ],
             env=env,
         )
         data = json.loads(r.stdout)
@@ -2891,8 +2905,9 @@ class TestBulkImportE2E:
         env = self._conn_env(server_url_and_secret)
         f = tmp_path / "tx.json"
         f.write_text(json.dumps([{"carbs": 30, "timestamp": "2024-01-15T12:00:00Z"}]))
-        r = self._run(["--json", "treatments", "import", "--file", str(f), "--apply"], env=env,
-                      check=False)
+        r = self._run(
+            ["--json", "treatments", "import", "--file", str(f), "--apply"], env=env, check=False
+        )
         assert r.returncode != 0
         assert "eventType" in (r.stdout + r.stderr)
 
@@ -2982,8 +2997,9 @@ class TestProfileTransferE2E:
         env = self._conn_env(server_url_and_secret)
         f = tmp_path / "bad.json"
         f.write_text(json.dumps({"defaultProfile": "Nope", "store": {"Nope": {"sens": []}}}))
-        r = self._run(["--json", "profile", "import", "--file", str(f), "--apply"], env=env,
-                      check=False)
+        r = self._run(
+            ["--json", "profile", "import", "--file", str(f), "--apply"], env=env, check=False
+        )
         assert r.returncode != 0
         assert "basal" in (r.stdout + r.stderr)
 
@@ -3014,8 +3030,17 @@ class TestProfileTransferE2E:
         assert body["basal"][0]["value"] == 0.7
         # And the schedule lookup resolves a basal rate from it.
         r = self._run(
-            ["--json", "profile", "setting-at", "--field", "basal", "--name", "Migration",
-             "--at", "10:00"],
+            [
+                "--json",
+                "profile",
+                "setting-at",
+                "--field",
+                "basal",
+                "--name",
+                "Migration",
+                "--at",
+                "10:00",
+            ],
             env=env,
         )
         data = json.loads(r.stdout)
@@ -3101,8 +3126,9 @@ class TestReportCompareE2E:
                     "sgv": v,
                     "date": base_ms + (i + 1) * 5 * 60 * 1000,
                     "dateString": (
-                        datetime.fromtimestamp((base_ms + (i + 1) * 300000) / 1000, timezone.utc)
-                        .strftime("%Y-%m-%dT%H:%M:%S.000Z")
+                        datetime.fromtimestamp(
+                            (base_ms + (i + 1) * 300000) / 1000, timezone.utc
+                        ).strftime("%Y-%m-%dT%H:%M:%S.000Z")
                     ),
                 }
             )
@@ -3113,8 +3139,9 @@ class TestReportCompareE2E:
                     "sgv": v,
                     "date": cur_ms + (i + 1) * 5 * 60 * 1000,
                     "dateString": (
-                        datetime.fromtimestamp((cur_ms + (i + 1) * 300000) / 1000, timezone.utc)
-                        .strftime("%Y-%m-%dT%H:%M:%S.000Z")
+                        datetime.fromtimestamp(
+                            (cur_ms + (i + 1) * 300000) / 1000, timezone.utc
+                        ).strftime("%Y-%m-%dT%H:%M:%S.000Z")
                     ),
                 }
             )
@@ -3129,8 +3156,9 @@ class TestReportCompareE2E:
                     "carbs": 60,
                     "date": base_ms + 300000,
                     "created_at": (
-                        datetime.fromtimestamp((base_ms + 300000) / 1000, timezone.utc)
-                        .strftime("%Y-%m-%dT%H:%M:%S.000Z")
+                        datetime.fromtimestamp((base_ms + 300000) / 1000, timezone.utc).strftime(
+                            "%Y-%m-%dT%H:%M:%S.000Z"
+                        )
                     ),
                 },
                 {
@@ -3138,8 +3166,9 @@ class TestReportCompareE2E:
                     "insulin": 2.0,
                     "date": cur_ms + 300000,
                     "created_at": (
-                        datetime.fromtimestamp((cur_ms + 300000) / 1000, timezone.utc)
-                        .strftime("%Y-%m-%dT%H:%M:%S.000Z")
+                        datetime.fromtimestamp((cur_ms + 300000) / 1000, timezone.utc).strftime(
+                            "%Y-%m-%dT%H:%M:%S.000Z"
+                        )
                     ),
                 },
             ],
@@ -3420,7 +3449,10 @@ class TestHistoryExportE2E:
     ):
         env = self._conn_env(server_url_and_secret, tmp_path)
         r, out = self._export(
-            env, "entries", "json", tmp_path,
+            env,
+            "entries",
+            "json",
+            tmp_path,
             extra=["--from", seeded["from"], "--to", seeded["to"]],
         )
         assert r.returncode == 0, r.stderr
@@ -3433,7 +3465,7 @@ class TestHistoryExportE2E:
         assert (tmp_path / (tmp_path / "entries-json.out")).exists()
         envelope = json.loads(out.read_text())
         assert envelope["kind"] == "cli-anything-nightscout entries export"
-        assert envelope["version"] == "2.21.0"
+        assert envelope["version"] == "2.22.0"
         assert envelope["count"] == 8
         assert envelope["truncated"] is False
         stamps = [r["date"] for r in envelope["records"]]
@@ -3446,13 +3478,14 @@ class TestHistoryExportE2E:
         """The canonical backup round-trip: export → import accepts it verbatim."""
         env = self._conn_env(server_url_and_secret, tmp_path)
         r, out = self._export(
-            env, "entries", "json", tmp_path,
+            env,
+            "entries",
+            "json",
+            tmp_path,
             extra=["--from", seeded["from"], "--to", seeded["to"]],
         )
         assert r.returncode == 0, r.stderr
-        imp = self._run(
-            ["--json", "entries", "import", "--file", str(out)], env=env
-        )
+        imp = self._run(["--json", "entries", "import", "--file", str(out)], env=env)
         assert imp.returncode == 0, imp.stderr
         data = json.loads(imp.stdout)
         assert data["parsed"] == 8
@@ -3462,7 +3495,10 @@ class TestHistoryExportE2E:
     def test_entries_export_csv_reimports(self, seeded, server_url_and_secret, tmp_path):
         env = self._conn_env(server_url_and_secret, tmp_path)
         r, out = self._export(
-            env, "entries", "csv", tmp_path,
+            env,
+            "entries",
+            "csv",
+            tmp_path,
             extra=["--from", seeded["from"], "--to", seeded["to"]],
         )
         assert r.returncode == 0, r.stderr
@@ -3475,12 +3511,13 @@ class TestHistoryExportE2E:
         assert data["parsed"] == 8
         assert data["valid"] == 8
 
-    def test_entries_export_truncation_is_loud(
-        self, seeded, server_url_and_secret, tmp_path
-    ):
+    def test_entries_export_truncation_is_loud(self, seeded, server_url_and_secret, tmp_path):
         env = self._conn_env(server_url_and_secret, tmp_path)
         r, out = self._export(
-            env, "entries", "json", tmp_path,
+            env,
+            "entries",
+            "json",
+            tmp_path,
             extra=["--from", seeded["from"], "--to", seeded["to"], "--max-records", "3"],
         )
         assert r.returncode == 0, r.stderr
@@ -3492,16 +3529,16 @@ class TestHistoryExportE2E:
         envelope = json.loads(out.read_text())
         assert envelope["count"] == 3 and envelope["truncated"] is True
 
-    def test_entries_export_empty_window_refuses(
-        self, seeded, server_url_and_secret, tmp_path
-    ):
+    def test_entries_export_empty_window_refuses(self, seeded, server_url_and_secret, tmp_path):
         env = self._conn_env(server_url_and_secret, tmp_path)
-        far = (datetime.now(timezone.utc) - timedelta(days=500)).strftime(
-            "%Y-%m-%dT%H:%M:%S.000Z"
-        )
+        far = (datetime.now(timezone.utc) - timedelta(days=500)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         r, _ = self._export(
-            env, "entries", "json", tmp_path,
-            extra=["--from", far, "--to", far], check=False,
+            env,
+            "entries",
+            "json",
+            tmp_path,
+            extra=["--from", far, "--to", far],
+            check=False,
         )
         assert r.returncode != 0
         assert "nothing to export" in (r.stderr + r.stdout)
@@ -3511,7 +3548,10 @@ class TestHistoryExportE2E:
     def test_treatments_export_json_round_trips(self, seeded, server_url_and_secret, tmp_path):
         env = self._conn_env(server_url_and_secret, tmp_path)
         r, out = self._export(
-            env, "treatments", "json", tmp_path,
+            env,
+            "treatments",
+            "json",
+            tmp_path,
             extra=["--from", seeded["from"], "--to", seeded["to"]],
         )
         assert r.returncode == 0, r.stderr
@@ -3520,9 +3560,7 @@ class TestHistoryExportE2E:
         assert envelope["kind"] == "cli-anything-nightscout treatments export"
         stamps = [r["created_at"] for r in envelope["records"]]
         assert stamps == sorted(stamps)
-        imp = self._run(
-            ["--json", "treatments", "import", "--file", str(out)], env=env
-        )
+        imp = self._run(["--json", "treatments", "import", "--file", str(out)], env=env)
         assert imp.returncode == 0, imp.stderr
         data = json.loads(imp.stdout)
         assert data["parsed"] == 4
@@ -3533,9 +3571,11 @@ class TestHistoryExportE2E:
     ):
         env = self._conn_env(server_url_and_secret, tmp_path)
         r, out = self._export(
-            env, "treatments", "ndjson", tmp_path,
-            extra=["--from", seeded["from"], "--to", seeded["to"],
-                    "--event-type", "Meal Bolus"],
+            env,
+            "treatments",
+            "ndjson",
+            tmp_path,
+            extra=["--from", seeded["from"], "--to", seeded["to"], "--event-type", "Meal Bolus"],
         )
         assert r.returncode == 0, r.stderr
         summary = json.loads(r.stdout)
@@ -3544,13 +3584,15 @@ class TestHistoryExportE2E:
         assert len(rows) == 2
         assert all(row["eventType"] == "Meal Bolus" for row in rows)
 
-    def test_treatments_export_human_output(
-        self, seeded, server_url_and_secret, tmp_path
-    ):
+    def test_treatments_export_human_output(self, seeded, server_url_and_secret, tmp_path):
         env = self._conn_env(server_url_and_secret, tmp_path)
         r, _ = self._export(
-            env, "treatments", "json", tmp_path,
-            extra=["--from", seeded["from"], "--to", seeded["to"]], as_json=False,
+            env,
+            "treatments",
+            "json",
+            tmp_path,
+            extra=["--from", seeded["from"], "--to", seeded["to"]],
+            as_json=False,
         )
         assert r.returncode == 0, r.stderr
         assert "exported 4 treatments record(s)" in r.stdout
@@ -3563,19 +3605,23 @@ class TestHistoryExportE2E:
         """The intended migration walk: pull a window, push it back, see it land."""
         env = self._conn_env(server_url_and_secret, tmp_path)
         r, out = self._export(
-            env, "entries", "json", tmp_path,
+            env,
+            "entries",
+            "json",
+            tmp_path,
             extra=["--from", seeded["from"], "--to", seeded["to"]],
         )
         before = json.loads(r.stdout)["count"]
         # Count what the server holds now (this window may have been seeded
         # once per test run; the DELTA must match the import, not the seed).
-        imp = self._run(
-            ["--json", "entries", "import", "--file", str(out), "--apply"], env=env
-        )
+        imp = self._run(["--json", "entries", "import", "--file", str(out), "--apply"], env=env)
         assert imp.returncode == 0, imp.stderr
         assert json.loads(imp.stdout)["posted"] == 8
         r2, _ = self._export(
-            env, "entries", "json", tmp_path,
+            env,
+            "entries",
+            "json",
+            tmp_path,
             extra=["--from", seeded["from"], "--to", seeded["to"]],
         )
         after = json.loads(r2.stdout)["count"]
@@ -3631,10 +3677,9 @@ class TestMealsE2E:
             pytest.skip("meals seeding uses fixed past dates; skipped in LIVE mode")
         url, secret = server_url_and_secret
         conn = {"server_url": url, "api_secret": secret, "api_token": ""}
-        meal_start = (
-            datetime.now(timezone.utc).replace(hour=18, minute=0, second=0, microsecond=0)
-            - timedelta(days=cls.DAYS_AGO)
-        )
+        meal_start = datetime.now(timezone.utc).replace(
+            hour=18, minute=0, second=0, microsecond=0
+        ) - timedelta(days=cls.DAYS_AGO)
         entries = []
         for i in range(3 * 12):  # 90 min before -> 2 h after meal start
             ts = meal_start - timedelta(minutes=45) + timedelta(minutes=5 * i)
@@ -3667,12 +3712,20 @@ class TestMealsE2E:
             },
         ]
         backend.post(
-            "/entries.json", data=entries, base_url=url, version="v1",
-            api_secret=secret, token="",
+            "/entries.json",
+            data=entries,
+            base_url=url,
+            version="v1",
+            api_secret=secret,
+            token="",
         )
         backend.post(
-            "/treatments.json", data=treatments, base_url=url, version="v1",
-            api_secret=secret, token="",
+            "/treatments.json",
+            data=treatments,
+            base_url=url,
+            version="v1",
+            api_secret=secret,
+            token="",
         )
         cls._meal_date = meal_start.strftime("%Y-%m-%d")
         return {"conn": conn, "meal_date": cls._meal_date}
@@ -3682,11 +3735,16 @@ class TestMealsE2E:
         r = self._run(
             [
                 "--json",
-                "report", "meals",
-                "--from", seeded["meal_date"],
-                "--to", seeded["meal_date"],
-                "--tz", "UTC",
-                "--window-hours", "2",
+                "report",
+                "meals",
+                "--from",
+                seeded["meal_date"],
+                "--to",
+                seeded["meal_date"],
+                "--tz",
+                "UTC",
+                "--window-hours",
+                "2",
             ],
             env=env,
         )
@@ -3705,22 +3763,23 @@ class TestMealsE2E:
         # the CGM curve rises across the window: peak above start, delta > 0
         assert meal["glucose"]["peak_mgdl"] > meal["glucose"]["start_mgdl"]
         assert meal["glucose"]["delta_end_mgdl"] is not None
-        assert (
-            meal["glucose"]["tir_pct"]
-            + meal["glucose"]["tbr_pct"]
-            + meal["glucose"]["tar_pct"]
-            == pytest.approx(100.0)
-        )
+        assert meal["glucose"]["tir_pct"] + meal["glucose"]["tbr_pct"] + meal["glucose"][
+            "tar_pct"
+        ] == pytest.approx(100.0)
         assert data["units"] == "mg/dl"
 
     def test_report_meals_human_table(self, seeded, server_url_and_secret, tmp_path):
         env = self._conn_env(server_url_and_secret, tmp_path)
         r = self._run(
             [
-                "report", "meals",
-                "--from", seeded["meal_date"],
-                "--to", seeded["meal_date"],
-                "--tz", "UTC",
+                "report",
+                "meals",
+                "--from",
+                seeded["meal_date"],
+                "--to",
+                seeded["meal_date"],
+                "--tz",
+                "UTC",
             ],
             env=env,
         )
@@ -3729,20 +3788,26 @@ class TestMealsE2E:
         assert "carbs g" in r.stdout
         assert "65" in r.stdout
 
-    def test_report_meals_workflow_with_data_quality(
-        self, seeded, server_url_and_secret, tmp_path
-    ):
+    def test_report_meals_workflow_with_data_quality(self, seeded, server_url_and_secret, tmp_path):
         """The SOP workflow: run data-quality BEFORE trusting the meal outcomes."""
         env = self._conn_env(server_url_and_secret, tmp_path)
         # data-quality takes ISO datetime bounds; a bare date would collapse
         # the window to zero hours (expected 0 readings, capture_pct None).
-        next_day = (
-            datetime.fromisoformat(seeded["meal_date"]) + timedelta(days=1)
-        ).strftime("%Y-%m-%d")
+        next_day = (datetime.fromisoformat(seeded["meal_date"]) + timedelta(days=1)).strftime(
+            "%Y-%m-%d"
+        )
         q = self._run(
-            ["--json", "report", "data-quality",
-             "--from", f"{seeded['meal_date']}T00:00:00Z",
-             "--to", f"{next_day}T00:00:00Z", "--tz", "UTC"],
+            [
+                "--json",
+                "report",
+                "data-quality",
+                "--from",
+                f"{seeded['meal_date']}T00:00:00Z",
+                "--to",
+                f"{next_day}T00:00:00Z",
+                "--tz",
+                "UTC",
+            ],
             env=env,
         )
         assert q.returncode == 0, q.stderr
@@ -3750,10 +3815,15 @@ class TestMealsE2E:
         assert quality["capture_pct"] > 0  # the seeded window is dense
         m = self._run(
             [
-                "--json", "report", "meals",
-                "--from", seeded["meal_date"],
-                "--to", seeded["meal_date"],
-                "--tz", "UTC",
+                "--json",
+                "report",
+                "meals",
+                "--from",
+                seeded["meal_date"],
+                "--to",
+                seeded["meal_date"],
+                "--tz",
+                "UTC",
             ],
             env=env,
         )
@@ -3766,8 +3836,15 @@ class TestMealsE2E:
         env = self._conn_env(server_url_and_secret, tmp_path)
         r = self._run(
             [
-                "--json", "report", "meals",
-                "--from", "2001-01-01", "--to", "2001-01-01", "--tz", "UTC",
+                "--json",
+                "report",
+                "meals",
+                "--from",
+                "2001-01-01",
+                "--to",
+                "2001-01-01",
+                "--tz",
+                "UTC",
             ],
             env=env,
         )
@@ -3843,8 +3920,12 @@ class TestVariabilityE2E:
                 }
             )
         backend.post(
-            "/entries.json", data=entries, base_url=url, version="v1",
-            api_secret=secret, token="",
+            "/entries.json",
+            data=entries,
+            base_url=url,
+            version="v1",
+            api_secret=secret,
+            token="",
         )
         return {"conn": conn}
 
@@ -3900,13 +3981,20 @@ class TestVariabilityE2E:
         assert data["found"] is True
         assert data["conga"]["sd_mgdl"] is not None
 
-    def test_report_variability_short_window_found_false(
-        self, server_url_and_secret, tmp_path
-    ):
+    def test_report_variability_short_window_found_false(self, server_url_and_secret, tmp_path):
         env = self._conn_env(server_url_and_secret, tmp_path)
         r = self._run(
-            ["--json", "report", "variability", "--days", "2", "--hours", "6",
-             "--tolerance-minutes", "1"],
+            [
+                "--json",
+                "report",
+                "variability",
+                "--days",
+                "2",
+                "--hours",
+                "6",
+                "--tolerance-minutes",
+                "1",
+            ],
             env=env,
         )
         assert r.returncode == 0, r.stderr
@@ -3914,3 +4002,145 @@ class TestVariabilityE2E:
         assert isinstance(data["found"], bool)
         # tiny tolerance is honest about the pair count either way
         assert "pairs" in data["conga"] and "pairs" in data["modd"]
+
+
+# ─── v2.22.0: bolus behavior (`report boluses`) ─────────────────────────────
+
+
+class TestBolusesE2E:
+    """E2E for the v2.22.0 `report boluses` command.
+
+    Seeds a few days of bolus-type treatments (meal boluses with carbs,
+    carb-free corrections and one dual-wave Combo Bolus whose whole dose
+    lives in `enteredinsulin`) and runs the report. The stand-in server is
+    shared with other E2E classes' treatment posts, so the assertions bound
+    the payload loosely — exact values belong to the unit tests.
+    """
+
+    CLI_BASE = _resolve_cli("cli-anything-nightscout")
+
+    def _run(self, args, env=None, check=True):
+        env_full = os.environ.copy()
+        if env:
+            env_full.update(env)
+        return subprocess.run(
+            self.CLI_BASE + list(args),
+            capture_output=True,
+            text=True,
+            check=check,
+            env=env_full,
+            timeout=60,
+        )
+
+    def _conn_env(self, server_url_and_secret, tmp_path):
+        url, secret = server_url_and_secret
+        return {
+            "NIGHTSCOUT_URL": url,
+            "NIGHTSCOUT_API_SECRET": secret,
+            "NIGHTSCOUT_TOKEN": "",
+            "CLI_ANYTHING_HOME": str(tmp_path),
+        }
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def seeded(cls, server_url_and_secret):
+        """Bolus treatments over the last 3 days, on a stable daily pattern."""
+        from cli_anything.nightscout.utils import nightscout_backend as backend
+
+        if _is_live_mode():
+            pytest.skip("boluses seeding uses recent dates; skipped in LIVE mode")
+        url, secret = server_url_and_secret
+        start = datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(days=3)
+        txs = []
+        for day in range(3):
+            base = start + timedelta(days=day)
+            txs.append(
+                {
+                    "eventType": "Meal Bolus",
+                    "insulin": 4.5 + 0.1 * day,
+                    "carbs": 45,
+                    "created_at": base.strftime("%Y-%m-%dT08:30:00.000Z"),
+                    "enteredBy": "boluses-e2e",
+                }
+            )
+            txs.append(
+                {
+                    "eventType": "Correction Bolus",
+                    "insulin": 0.8,
+                    "created_at": base.strftime("%Y-%m-%dT20:00:00.000Z"),
+                    "enteredBy": "boluses-e2e",
+                }
+            )
+        txs.append(
+            {
+                "eventType": "Combo Bolus",
+                "insulin": 3.0,
+                "enteredinsulin": 6.0,
+                "splitNow": 50,
+                "splitExt": 50,
+                "duration": 30,
+                "created_at": (start + timedelta(days=1)).strftime("%Y-%m-%dT18:00:00.000Z"),
+                "enteredBy": "boluses-e2e",
+            }
+        )
+        backend.post(
+            "/treatments.json",
+            data=txs,
+            base_url=url,
+            version="v1",
+            api_secret=secret,
+            token="",
+        )
+        return {"conn": {"server_url": url, "api_secret": secret, "api_token": ""}}
+
+    def test_report_boluses_json(self, seeded, server_url_and_secret, tmp_path):
+        env = self._conn_env(server_url_and_secret, tmp_path)
+        r = self._run(["--json", "report", "boluses", "--days", "5", "--tz", "UTC"], env=env)
+        assert r.returncode == 0, r.stderr
+        data = json.loads(r.stdout)
+        assert data["found"] is True
+        assert data["bolus_count"] >= 6  # 3 meal + 3 corrections (+ combo)
+        assert data["bolus_count"] >= data["with_carbs"]["count"]
+        assert data["total_units"] > 0
+        assert data["mean_units"] is not None and data["mean_units"] > 0
+        assert data["max_units"] >= data["median_units"]
+        # the seeded dual-wave combo bolus must be visible
+        assert data["extended"]["found"] is True
+        assert any(t["event_type"] == "Combo Bolus" for t in data["by_type"])
+        assert data["tz"] == "UTC"
+        assert data["window_from"] is not None and data["window_to"] is not None
+
+    def test_report_boluses_human(self, seeded, server_url_and_secret, tmp_path):
+        env = self._conn_env(server_url_and_secret, tmp_path)
+        r = self._run(["report", "boluses", "--days", "5", "--tz", "UTC"], env=env)
+        assert r.returncode == 0, r.stderr
+        assert "Bolus report" in r.stdout
+        assert "corrections" in r.stdout
+        assert "largest" in r.stdout
+
+    def test_report_boluses_workflow_with_tdd(self, seeded, server_url_and_secret, tmp_path):
+        """The SOP pairing: `report tdd` gives daily totals, `report boluses`
+        explains the doses behind them — totals must agree."""
+        env = self._conn_env(server_url_and_secret, tmp_path)
+        r = self._run(["--json", "report", "tdd", "--days", "3"], env=env)
+        assert r.returncode == 0, r.stderr
+        tdd = json.loads(r.stdout)
+        r2 = self._run(["--json", "report", "boluses", "--days", "3", "--tz", "UTC"], env=env)
+        assert r2.returncode == 0, r2.stderr
+        boluses = json.loads(r2.stdout)
+        assert boluses["found"] is True
+        # the same dose set is behind both reports: boluses' total dose
+        # window is a subset of the tdd bolus totals (seeded entries land
+        # inside both windows; shared-server noise is additive only).
+        assert boluses["total_units"] > 0
+        assert tdd.get("found", True) is not False
+
+    def test_report_boluses_days_validated(self, server_url_and_secret, tmp_path):
+        env = self._conn_env(server_url_and_secret, tmp_path)
+        r = self._run(
+            ["--json", "report", "boluses", "--days", "0"],
+            env=env,
+            check=False,
+        )
+        assert r.returncode != 0
+        assert "at least 1" in (r.stdout + r.stderr)

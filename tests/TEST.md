@@ -1078,3 +1078,27 @@ nightscout_cli.py: report variability covered · core/variability.py: 97%
 
 Full CI gate (pytest + `ruff check` + `ruff format --check` + `bandit -ll`)
 exits 0.
+
+### Test results — 2026-12-20 (v2.22.0 — bolus behavior report, `report boluses`)
+
+New coverage for the dosing-behavior gap: `report tdd` answers *how much*
+insulin went in per day and `report meals` answers *what a meal did to
+glucose*, but the bolus **doses themselves** — size distribution, meal vs
+correction split, time-of-day pattern, dual-wave handling — had no report.
+`report boluses` aggregates the treatment list locally (`core/boluses.py`:
+`_extended_dose`, `collect_boluses`, `build_boluses`).
+
+| File | New tests | Scope |
+|------|-----------|-------|
+| `test_core.py` | **21** | `TestBolusesCore` (14): dose-set statistics (total/mean/median/min/max/population-SD, `days_with_bolus`, first/last); only bolus-type event types count (a `Temp Basal` insulin rate and a `Note` are never doses, same rule as `report tdd`); zero/None/garbage/negative insulin skipped; an undated bolus is skipped *and counted* in `warnings` (never silently dropped); empty window → `found: false`, `mean/max: null`, "unknown, not zero" warning; non-dict rows ignored; epoch-ms `date` accepted; meal-vs-correction split with `mean_g_per_unit` and correction `count_pct`; `by_type` sorted by dose volume with per-type mean; tz-aware time buckets — 05:30Z is the `night` bucket in UTC but `morning` at `Europe/Berlin`, every dose bins exactly once; `largest` top-N sorted descending with carb echo; `top` range validation (0 / "many" → ValueError); dual-wave combo bolus uses the whole `enteredinsulin` dose (a 6 U 50/50 dual-wave is 6 U, extended block `found: true`, `max_minutes 30`); a plain bolus leaves `extended` not-found; window echo. `TestBolusesCommand` (7): CLI wiring over mocked fetches — JSON shape (`bolus_count`, total, max, carbs, `extended`, largest, `count` == `_REPORT_DAY_FETCH_LIMIT`, echoed `date_gte`/`date_lte`), human rendering ("Bolus report", corrections, "3 doses"), empty treatments → `found: false`, `--days 0` refused, `--top 0` refused (IntRange), `--top 1` forwarded (largest capped at the 6 U dual-wave), explicit `--from`/`--to` window forwarding. |
+| `test_full_e2e.py` | **4** | `TestBolusesE2E` (real HTTP against the stand-in server, class-scoped seeding of 3 days of meal + correction boluses and one dual-wave `Combo Bolus` whose whole dose lives in `enteredinsulin`): json payload — `found true`, `bolus_count >= 6`, positive totals with `mean <= median <= max`-style ordering checks, `extended.found true` from the seeded combo, the combo visible in `by_type`, `tz` + window echo; human output (Bolus report / corrections / largest); the **workflow** pairing `report tdd` then `report boluses` exactly as the SOP recommends (same dose set behind both); `--days 0` exits non-zero with "at least 1". Exact-value assertions are loose because the stand-in server is shared with other E2E classes' treatment posts. |
+
+```text
+$ /work/venv/bin/python -m pytest tests --cov=cli_anything --cov-fail-under=78 -q --durations=10
+1869 passed; Total coverage: 92.09% (78% gate)
+
+nightscout_cli.py: report boluses covered · core/boluses.py: 98%
+```
+
+Full CI gate (pytest + `ruff check` + `ruff format --check` + `bandit -ll`)
+exits 0.

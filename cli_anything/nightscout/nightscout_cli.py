@@ -17,6 +17,7 @@ import click
 
 from cli_anything.nightscout.core import activity as activity_mod
 from cli_anything.nightscout.core import basal as basal_mod
+from cli_anything.nightscout.core import boluses as boluses_mod
 from cli_anything.nightscout.core import calibration as calibration_mod
 from cli_anything.nightscout.core import day_report as day_report_mod
 from cli_anything.nightscout.core import device_health as health_mod
@@ -46,7 +47,7 @@ from cli_anything.nightscout.utils import nightscout_backend as backend
 from cli_anything.nightscout.utils.repl_skin import ReplSkin
 
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
-VERSION = "2.21.0"
+VERSION = "2.22.0"
 
 
 # ─── Helpers ────────────────────────────────────────────────────────────────
@@ -6431,6 +6432,141 @@ def _render_variability(res: dict[str, Any], units: str) -> None:
         click.echo(f"  MODD (24 h): {_num(modd, 'mean')} {u}  ({modd['pairs']} pairs)")
     else:
         click.echo(f"  MODD: insufficient pairs ({modd['pairs']})")
+
+
+# ─── v2.22.0: bolus behavior (`report boluses`) ─────────────────────────────
+
+
+@report_grp.command("boluses")
+@click.option(
+    "--days",
+    default=14,
+    type=int,
+    help="Window size ending at --to or today (default 14).",
+)
+@click.option(
+    "--from",
+    "date_from",
+    default=None,
+    help="First day YYYY-MM-DD (overrides --days).",
+)
+@click.option(
+    "--to",
+    "date_to",
+    default=None,
+    help="Last day YYYY-MM-DD (default: today in the --tz zone).",
+)
+@click.option(
+    "--tz",
+    "tz_name",
+    default=None,
+    help="Day-boundary timezone (default: local system tz).",
+)
+@click.option(
+    "--top",
+    default=5,
+    type=click.IntRange(1, 20),
+    help="How many largest boluses to echo (default 5).",
+)
+@click.pass_context
+def report_boluses(
+    ctx: click.Context,
+    days: int,
+    date_from: str | None,
+    date_to: str | None,
+    tz_name: str | None,
+    top: int,
+) -> None:
+    """Bolus behavior: dose sizes, meal vs correction split, time-of-day.
+
+    Only insulin-bearing bolus records count (same rule as `report tdd` —
+    a `Temp Basal` is a rate, never a dose). Combo/dual-wave doses use the
+    full `enteredinsulin` amount, not just the immediate part the `insulin`
+    field carries. An empty window is `found: false` with a warning, never
+    zero doses. No glucose and no mmol scale here — the numbers are insulin
+    Units and carb grams, so there is no `--units` knob.
+    """
+    import datetime as _dt
+
+    conn = _conn(ctx)
+    _require_url(conn)
+    tz = tz_name or _default_tz_name()
+    if days < 1:
+        raise click.ClickException("report boluses: --days must be at least 1")
+    try:
+        to_date = date_to or _today_in(tz)
+        from_date = date_from
+        if not from_date:
+            end_day = (
+                _dt.datetime.strptime(to_date, "%Y-%m-%d").replace(tzinfo=_dt.timezone.utc).date()
+            )
+            from_date = (end_day - _dt.timedelta(days=days - 1)).strftime("%Y-%m-%d")
+        win_from = day_report_mod.day_window(from_date, tz=tz)
+        win_to = day_report_mod.day_window(to_date, tz=tz)
+        txs = treatments_mod.list_treatments(
+            conn=conn,
+            count=_REPORT_DAY_FETCH_LIMIT,
+            date_gte=win_from["date_gte"],
+            date_lte=win_to["date_lte"],
+        )
+        _warn_truncation(txs, limit=_REPORT_DAY_FETCH_LIMIT, ctx=ctx)
+        res = boluses_mod.build_boluses(
+            txs if isinstance(txs, list) else [],
+            tz=tz,
+            top=top,
+            window_from=win_from.get("date_gte"),
+            window_to=win_to.get("date_lte"),
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc))
+
+    if _is_json(ctx):
+        _emit(ctx, res)
+        return
+    _render_boluses(res)
+
+
+def _render_boluses(res: dict[str, Any]) -> None:
+    """Human rendering for `report boluses` (JSON is the agent-facing output)."""
+
+    def _u(v: Any) -> str:
+        return "—" if v is None else f"{v:.2f}" if isinstance(v, float) else str(v)
+
+    for w in res.get("warnings", []):
+        click.echo(f"  ⚠ {w}")
+    if not res.get("found"):
+        click.echo("  Bolus report: no bolus records in the window")
+        return
+    click.echo(
+        f"  Bolus report — {res['bolus_count']} doses over {res['days_with_bolus']} day(s)"
+        f" (tz: {res['tz']})"
+    )
+    click.echo(
+        f"  total {res['total_units']} U · mean {_u(res['mean_units'])} U ·"
+        f" median {_u(res['median_units'])} U · min {_u(res['min_units'])} U ·"
+        f" max {_u(res['max_units'])} U"
+    )
+    wc, cor = res["with_carbs"], res["corrections"]
+    ratio = f", mean {wc['mean_g_per_unit']} g/U" if wc.get("mean_g_per_unit") is not None else ""
+    click.echo(
+        f"  with carbs: {wc['count']} ({wc['total_units']} U,"
+        f" {wc['total_carbs_g']} g{ratio})"
+        f" · corrections (no carbs): {cor['count']} ({cor['total_units']} U)"
+    )
+    buckets = res["by_time"]
+    if any(b["count"] for b in buckets):
+        parts = [f"{b['bucket']} {b['count']} ({b['total_units']} U)" for b in buckets]
+        click.echo("  by time: " + " · ".join(parts))
+    ext = res["extended"]
+    if ext["found"]:
+        click.echo(
+            f"  dual-wave: {ext['count']} doses, {ext['total_units']} U"
+            + (f", longest {ext['max_minutes']} min" if ext["max_minutes"] else "")
+        )
+    top_rows = res.get("largest") or []
+    if top_rows:
+        rows = ", ".join(f"{r['time'][:16].replace('T', ' ')} {r['units']} U" for r in top_rows)
+        click.echo(f"  largest: {rows}")
 
 
 if __name__ == "__main__":

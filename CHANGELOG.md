@@ -4,6 +4,59 @@ All notable changes to `cli-anything-nightscout` are documented here.
 
 The project versions follow semver (MAJOR.MINOR.PATCH).
 
+## [2.22.0] — 2026-12-20
+
+- **New command: `report boluses` — the bolus dose-set behavior report.**
+  The harness could already answer *how much* insulin went in per day
+  (`report tdd`) and *what a meal did to glucose* (`report meals`), but the
+  bolus **doses themselves** were invisible: how big they are, how they
+  spread across the day, how much of the volume is meal boluses versus
+  carb-free corrections, and how many are dual-wave. `report boluses`
+  aggregates the treatment list locally into that dosing-behavior view,
+  in the same house style as `meals` / `variability`:
+  - **Dose set** — only bolus-type records with a positive `insulin`
+    enter the dose set, the exact vocabulary `report tdd` uses (a
+    `Temp Basal` is a rate, never a dose — the two reports can never
+    disagree about what a dose is). For combo/dual-wave records the
+    care portal stores the immediate part in `insulin` and the whole
+    delivered amount in `enteredinsulin`; the whole amount wins, so a
+    50/50 6 U dual-wave is one 6 U dose, not 3 U.
+  - **Payload** — stats (`bolus_count`, `total_units`, `mean/median/min/
+    max/std_units`, `days_with_bolus`, `first_bolus`/`last_bolus`);
+    classification (`with_carbs` count/units/grams/`mean_g_per_unit` vs
+    `corrections` + `count_pct`); `by_type` per eventType sorted by
+    dose volume; `by_time` across the night/morning/afternoon/evening
+    buckets at the `--tz` zone; `largest` (top `--top`, default 5) and
+    `extended` for dual-wave doses (count/total/`max_minutes`,
+    `found: false` when no record carries the evidence).
+  - **Honesty rails** (same as meals/variability): an empty window is
+    `found: false` with a "bolus behavior is unknown, not zero" warning,
+    never zero doses; undated bolus records are skipped *and counted* in
+    `warnings` — a dose without a time cannot sit in a window or an hour
+    bucket. No glucose and no mmol scale involved, so there is no
+    `--units` knob: the numbers are insulin Units and carb grams.
+- Core additions in `core/boluses.py`: `_extended_dose` (whole-dose
+  resolution + dual-wave detection), `collect_boluses` (dose set +
+  skipped-undated warnings), `build_boluses` (payload assembly, options
+  echo, warnings). Pure computation — the CLI fetches the treatments and
+  passes them in, so every rule is unit-testable without a server.
+- Version literals updated to 2.22.0 (CLI `VERSION` and the
+  export-envelope version assertions in the tests).
+- Tests: **21 unit tests** (`TestBolusesCore`: dose-set statistics,
+  bolus-type vocabulary vs temp-basal rates, zero/garbage insulin,
+  undated-record warnings, empty-window honesty, non-dict rows,
+  epoch-ms/datetime date parsing, meal-vs-correction split and g/U,
+  by-type totals, tz-aware time buckets, largest-N with carb echo, whole
+  dual-wave dose via `enteredinsulin`, no-extended-block, range
+  validation, window echo; `TestBolusesCommand`: JSON shape, human
+  rendering, empty-window `found: false`, `--days`/`--top` validation,
+  `--from`/`--to` window forwarding, fetch limit) and **4 E2E tests**
+  (`TestBolusesE2E`: seeded meal/correction/combo treatments with a
+  shared-server tolerance, human output, the SOP pairing
+  `report tdd` → `report boluses`, and `--days 0` validation). Docs:
+  package README "Bolus behavior" section + `report` table row,
+  NIGHTSCOUT.md SOP "Bolus behavior (v2.22.0+)" section + report row.
+
 ## [2.21.0] — 2026-12-11
 
 - **New command: `report variability` — the pair-based glycemic variability

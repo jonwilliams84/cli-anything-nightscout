@@ -655,6 +655,36 @@ valid sgv readings"; the pair count is always echoed next to each metric
 because the first `--hours` of the window cannot find a partner inside the
 fetched window. Run `report data-quality` first when capture looks thin.
 
+### Bolus behavior: the dose set behind the totals (v2.22.0+)
+
+`report tdd` gives per-day insulin totals and `report meals` says what a
+meal did to glucose — `report boluses` looks at the actual doses: size
+distribution, meal vs correction split, time-of-day pattern, dual-wave
+doses and the largest boluses of the window:
+
+```bash
+# Bolus anatomy over the last 14 days (JSON for agents)
+cli-anything-nightscout --json report boluses
+
+# A 3-day view in Berlin time, top 10 largest doses
+cli-anything-nightscout report boluses --days 3 --tz Europe/Berlin --top 10
+```
+
+- Dose set: only bolus-type records with a positive `insulin` count (same
+  vocabulary as `report tdd` — a `Temp Basal` is a rate, never a dose).
+  For combo/dual-wave records the whole `enteredinsulin` amount is used,
+  not just the immediate part.
+- Payload: `bolus_count`, `total_units`, `mean/median/min/max/std_units`,
+  `days_with_bolus`, `first_bolus`/`last_bolus`; `with_carbs` (count,
+  units, grams, `mean_g_per_unit`) vs `corrections` (carb-free);
+  `by_type` per eventType; `by_time` across the
+  night/morning/afternoon/evening buckets at the `--tz` zone; `largest`
+  (top `--top`); `extended` for dual-wave doses.
+- Honesty rails: an empty window is `found: false` ("bolus behavior is
+  unknown, not zero"); undated bolus records are skipped *and counted* in
+  `warnings`. No glucose and no mmol scale here — the numbers are insulin
+  Units and carb grams, so there is no `--units` knob.
+
 ### Dry-run is network-safe (v2.1.0+)
 
 `--dry-run` now describes the request without sending it — every mutating
@@ -714,7 +744,7 @@ cli-anything-nightscout session info
 | `notifications` | Alarm `ack` + `admin` notices |
 | `activity` | Activity / exercise records — API v3 (`latest`, `list`, `get`, `add`, `delete`) |
 | `food` | Food database (`list`, `quickpicks`, `regular`, `add`, `update`, `delete`) |
-| `report` | Computed reports: `tir`, `summary`, `daily`, `gmi`, `agp`, `distribution`, `intraday`, `hypos`, `mage`, `risk`, `by-weekday`, `excursions`, `excursions-by-hour`, `tdd` (`--include-basal` for a true TDD), `basal`, `variability` (CONGA + MODD, v2.21.0+), `meals` (per-meal CGM outcome, v2.20.0+), plus composed snapshots `sensor-life`, `iob-cob`, `device-health`, `ages`, the closed-loop history `loop`, the one-day snapshot `day`, the multi-day `logbook`, and the trustworthiness pair `data-quality` + `accuracy` |
+| `report` | Computed reports: `tir`, `summary`, `daily`, `gmi`, `agp`, `distribution`, `intraday`, `hypos`, `mage`, `risk`, `by-weekday`, `excursions`, `excursions-by-hour`, `tdd` (`--include-basal` for a true TDD), `basal`, `variability` (CONGA + MODD, v2.21.0+), `meals` (per-meal CGM outcome, v2.20.0+), `boluses` (dose-set behavior view, v2.22.0+), plus composed snapshots `sensor-life`, `iob-cob`, `device-health`, `ages`, the closed-loop history `loop`, the one-day snapshot `day`, the multi-day `logbook`, and the trustworthiness pair `data-quality` + `accuracy` |
 | `v3` | Generic CRUD + sync over any v3 collection (`list`, `get`, `create`, `update`, `patch`, `delete`, `search`, `history`) |
 | `watch` | Real-time entries/treatments via socket.io (needs `pip install '.[watch]'`) |
 | `session` | Session state (`info`, `save`, `load`, `clear`) |

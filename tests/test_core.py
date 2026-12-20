@@ -3917,7 +3917,7 @@ class TestProfileExport:
         assert env["records"] == recs
         assert env["exported_at"].endswith("Z")
         assert "T" in env["exported_at"]
-        assert env["version"] == "2.21.0"
+        assert env["version"] == "2.22.0"
 
     def test_export_is_read_only(self, isolated_home):
         posted = []
@@ -4243,7 +4243,7 @@ class TestProfileImportCommands:
         f = tmp_path / "p.json"
         env = {
             "kind": "cli-anything-nightscout profile export",
-            "version": "2.21.0",
+            "version": "2.22.0",
             "exported_at": "2026-11-07T00:00:00.000Z",
             "count": 1,
             "records": [TestCoerceProfileRecord._record()],
@@ -4797,7 +4797,7 @@ class TestExportData:
         recs = self._entries(3)
         env = {
             "kind": self.export_mod.ENTRY_EXPORT_KIND,
-            "version": "2.21.0",
+            "version": "2.22.0",
             "count": 3,
             "records": recs,
         }
@@ -5443,3 +5443,298 @@ class TestVariabilityCommand:
         assert data["modd"]["mean_mmol"] == pytest.approx(
             data["modd"]["mean_mgdl"] / 18.0, abs=0.05
         )
+
+
+# ─── bolus behavior report (v2.22.0 `report boluses`) ──────────────────────
+
+
+class TestBolusesCore:
+    """Pure functions in core/boluses.py — bolus dose-set analysis."""
+
+    def setup_method(self):
+        from cli_anything.nightscout.core import boluses as boluses_mod
+
+        self.mod = boluses_mod
+
+    def _tx(self, event_type, insulin, ts="2026-06-01T12:30:00.000Z", **kw):
+        t = {"eventType": event_type, "insulin": insulin, "created_at": ts}
+        t.update(kw)
+        return t
+
+    # -- dose set ----------------------------------------------------------
+
+    def test_dose_set_and_stats(self):
+        txs = [
+            self._tx("Meal Bolus", 4.5, "2026-06-01T12:30:00.000Z", carbs=45),
+            self._tx("Snack Bolus", 2.0, "2026-06-01T15:00:00.000Z", carbs=20),
+            self._tx("Correction Bolus", 0.8, "2026-06-01T20:00:00.000Z"),
+            self._tx("Correction Bolus", 1.1, "2026-06-02T10:00:00.000Z"),
+        ]
+        res = self.mod.build_boluses(txs)
+        assert res["found"] is True
+        assert res["bolus_count"] == 4
+        assert res["total_units"] == pytest.approx(8.4, abs=0.001)
+        assert res["mean_units"] == pytest.approx(2.1, abs=0.001)
+        assert res["median_units"] == pytest.approx((2.0 + 1.1) / 2, abs=0.001)
+        assert res["min_units"] == 0.8
+        assert res["max_units"] == 4.5
+        assert res["std_units"] == pytest.approx(statistics.pstdev([4.5, 2.0, 0.8, 1.1]), abs=0.01)
+        assert res["days_with_bolus"] == 2
+        assert res["first_bolus"] is not None and res["last_bolus"] is not None
+
+    def test_only_bolus_event_types_counted(self):
+        # Temp Basal carries an insulin-ish rate; same rule as report tdd:
+        # a rate is never a dose, and unknown event types are not boluses.
+        txs = [
+            self._tx("Temp Basal", 2.0, ts="2026-06-01T10:00:00.000Z", duration=60),
+            self._tx("Note", 1.0, ts="2026-06-01T11:00:00.000Z"),
+            self._tx("Meal Bolus", 3.0),
+        ]
+        res = self.mod.build_boluses(txs)
+        assert res["bolus_count"] == 1
+        assert res["total_units"] == pytest.approx(3.0, abs=0.001)
+        assert res["by_type"][0]["event_type"] == "Meal Bolus"
+
+    def test_zero_and_garbage_insulin_skipped(self):
+        txs = [
+            self._tx("Meal Bolus", 0),
+            self._tx("Meal Bolus", None),
+            self._tx("Meal Bolus", "big", ts="2026-06-01T13:00:00.000Z"),
+            self._tx("Meal Bolus", -1.0, ts="2026-06-01T14:00:00.000Z"),
+            self._tx("Meal Bolus", 2.0, ts="2026-06-01T15:00:00.000Z"),
+        ]
+        res = self.mod.build_boluses(txs)
+        assert res["bolus_count"] == 1
+        assert res["total_units"] == pytest.approx(2.0, abs=0.001)
+
+    def test_undated_bolus_skipped_and_counted(self):
+        txs = [
+            self._tx("Meal Bolus", 2.0, ts=None),
+            self._tx("Meal Bolus", 1.0, ts="2026-06-01T12:00:00.000Z"),
+        ]
+        res = self.mod.build_boluses(txs)
+        assert res["found"] is True
+        assert res["bolus_count"] == 1
+        assert any("no readable timestamp" in w and "1" in w for w in res["warnings"])
+
+    def test_empty_window_found_false_never_zero(self):
+        res = self.mod.build_boluses([])
+        assert res["found"] is False
+        assert res["bolus_count"] == 0
+        assert res["mean_units"] is None and res["max_units"] is None
+        assert any("unknown, not zero" in w for w in res["warnings"])
+        assert res["largest"] == [] and res["by_type"] == []
+
+    def test_non_dict_rows_ignored(self):
+        res = self.mod.build_boluses(["x", None, self._tx("Meal Bolus", 2.0)])
+        assert res["bolus_count"] == 1
+
+    def test_epoch_ms_date_accepted(self):
+        from datetime import timezone as _tz
+
+        ts = datetime(2026, 6, 1, 12, 30, tzinfo=_tz.utc)
+        txs = [{"eventType": "Meal Bolus", "insulin": 2.5, "date": int(ts.timestamp() * 1000)}]
+        res = self.mod.build_boluses(txs)
+        assert res["bolus_count"] == 1
+        assert res["first_bolus"] == "2026-06-01T12:30:00+00:00"
+
+    # -- meal vs correction --------------------------------------------------
+
+    def test_carb_split_and_g_per_unit(self):
+        txs = [
+            self._tx("Meal Bolus", 4.0, carbs=40),
+            self._tx("Meal Bolus", 5.0, carbs=50),
+            self._tx("Correction Bolus", 1.0),
+            self._tx("Correction Bolus", 2.0),
+        ]
+        res = self.mod.build_boluses(txs)
+        assert res["with_carbs"]["count"] == 2
+        assert res["with_carbs"]["total_units"] == pytest.approx(9.0, abs=0.001)
+        assert res["with_carbs"]["total_carbs_g"] == pytest.approx(90.0, abs=0.01)
+        assert res["with_carbs"]["mean_g_per_unit"] == pytest.approx(10.0, abs=0.01)
+        assert res["corrections"]["count"] == 2
+        assert res["corrections"]["total_units"] == pytest.approx(3.0, abs=0.001)
+        assert res["corrections"]["count_pct"] == pytest.approx(50.0, abs=0.01)
+
+    # -- by type / by time / largest / extended ------------------------------
+
+    def test_by_type_sorted_by_total(self):
+        txs = [
+            self._tx("Meal Bolus", 4.5, carbs=45),
+            self._tx("Snack Bolus", 2.0, carbs=20),
+            self._tx("Correction Bolus", 0.8),
+            self._tx("Correction Bolus", 1.1),
+        ]
+        res = self.mod.build_boluses(txs)
+        types = [t["event_type"] for t in res["by_type"]]
+        assert types[0] == "Meal Bolus"
+        assert types == sorted(
+            types,
+            key=lambda t: -next(x["total_units"] for x in res["by_type"] if x["event_type"] == t),
+        )
+        block = res["by_type"][0]
+        assert block["count"] == 1 and block["total_units"] == pytest.approx(4.5, abs=0.001)
+
+    def test_time_buckets_respect_tz(self):
+        # 05:30Z is 07:30 CEST (+2) in Berlin: morning bucket, not night
+        txs = [self._tx("Meal Bolus", 3.0, ts="2026-06-01T05:30:00.000Z")]
+        utc = self.mod.build_boluses(txs, tz="UTC", top=1)
+        berlin = self.mod.build_boluses(txs, tz="Europe/Berlin", top=1)
+        assert utc["by_time"][0]["count"] == 1  # night (00–06)
+        assert sum(b["count"] for b in utc["by_time"]) == 1
+        assert berlin["by_time"][1]["count"] == 1  # morning (06–12)
+        assert sum(b["count"] for b in berlin["by_time"]) == 1
+
+    def test_largest_top_n_sorted_desc_with_carbs_echo(self):
+        txs = [
+            self._tx("Meal Bolus", 4.5, carbs=45),
+            self._tx("Snack Bolus", 2.0, carbs=20),
+            self._tx("Correction Bolus", 0.8),
+        ]
+        res = self.mod.build_boluses(txs, top=2)
+        assert [r["units"] for r in res["largest"]] == [4.5, 2.0]
+        assert res["largest"][0]["carbs_g"] == 45.0
+        assert res["largest"][1]["event_type"] == "Snack Bolus"
+        with pytest.raises(ValueError):
+            self.mod.build_boluses(txs, top=0)
+        with pytest.raises(ValueError):
+            self.mod.build_boluses(txs, top="many")
+
+    def test_dual_wave_uses_enteredinsulin_whole_dose(self):
+        # care-portal combo bolus: insulin = the NOW part, enteredinsulin = all.
+        txs = [
+            {
+                "eventType": "Combo Bolus",
+                "insulin": 3.0,
+                "enteredinsulin": 6.0,
+                "splitNow": 50,
+                "splitExt": 50,
+                "duration": 30,
+                "created_at": "2026-06-01T18:00:00.000Z",
+            },
+            self._tx("Meal Bolus", 2.0, carbs=20),
+        ]
+        res = self.mod.build_boluses(txs)
+        assert res["bolus_count"] == 2
+        assert res["total_units"] == pytest.approx(8.0, abs=0.001)
+        assert res["max_units"] == pytest.approx(6.0, abs=0.001)
+        assert res["extended"]["found"] is True
+        assert res["extended"]["count"] == 1
+        assert res["extended"]["total_units"] == pytest.approx(6.0, abs=0.001)
+        assert res["extended"]["max_minutes"] == 30.0
+
+    def test_plain_bolus_has_no_extended_block(self):
+        res = self.mod.build_boluses([self._tx("Meal Bolus", 4.0, carbs=40)])
+        assert res["extended"]["found"] is False
+
+    def test_payload_echoes_window_and_tz(self):
+        txs = [self._tx("Meal Bolus", 2.0)]
+        res = self.mod.build_boluses(
+            txs, window_from="2026-06-01T00:00:00.000Z", window_to="2026-06-15T00:00:00.000Z"
+        )
+        assert res["window_from"] == "2026-06-01T00:00:00.000Z"
+        assert res["window_to"] == "2026-06-15T00:00:00.000Z"
+        assert res["tz"] == "UTC"
+
+
+class TestBolusesCommand:
+    """CLI wiring for `report boluses` with the server fetch mocked out."""
+
+    def _invoke(self, args, as_json=True, treatments=None):
+        from click.testing import CliRunner
+
+        from cli_anything.nightscout import nightscout_cli as mod
+
+        default = [
+            {
+                "eventType": "Meal Bolus",
+                "insulin": 4.5,
+                "carbs": 45,
+                "created_at": "2026-06-01T12:30:00.000Z",
+                "enteredBy": "me",
+            },
+            {
+                "eventType": "Correction Bolus",
+                "insulin": 0.8,
+                "created_at": "2026-06-01T20:00:00.000Z",
+                "enteredBy": "me",
+            },
+            {
+                "eventType": "Bolus",
+                "insulin": 3.0,
+                "enteredinsulin": 6.0,
+                "duration": 30,
+                "splitNow": 50,
+                "splitExt": 50,
+                "created_at": "2026-06-02T18:00:00.000Z",
+                "enteredBy": "loop",
+            },
+        ]
+        treatments = treatments if treatments is not None else default
+        runner = CliRunner()
+        full_args = ["--url", "https://ns.example.com", "--api-secret", "testsecret12chars"]
+        full_args += ["--json"] if as_json else []
+        full_args += args
+        with mock.patch.object(
+            mod.treatments_mod, "list_treatments", return_value=treatments
+        ) as tx_mock:
+            result = runner.invoke(mod.cli, full_args, standalone_mode=False, catch_exceptions=True)
+        return result, tx_mock
+
+    def test_json_shape_reads_values(self):
+        from cli_anything.nightscout import nightscout_cli as cli_mod
+
+        result, tx = self._invoke(["report", "boluses", "--days", "3", "--tz", "UTC"])
+        assert result.exit_code == 0, result.exception
+        data = json.loads(result.output)
+        assert data["found"] is True
+        assert data["bolus_count"] == 3
+        assert data["total_units"] == pytest.approx(11.3, abs=0.001)
+        assert data["max_units"] == pytest.approx(6.0, abs=0.001)
+        assert data["with_carbs"]["total_carbs_g"] == pytest.approx(45.0, abs=0.01)
+        assert data["extended"]["found"] is True
+        assert len(data["largest"]) == 3
+        assert tx.call_args.kwargs["count"] == cli_mod._REPORT_DAY_FETCH_LIMIT
+        assert "date_gte" in tx.call_args.kwargs and "date_lte" in tx.call_args.kwargs
+
+    def test_human_mode_renders_bolus_report(self):
+        result, *_ = self._invoke(
+            ["report", "boluses", "--days", "3", "--tz", "UTC"], as_json=False
+        )
+        assert result.exit_code == 0, result.exception
+        assert "Bolus report" in result.output
+        assert "corrections" in result.output
+        assert "3 doses" in result.output
+
+    def test_empty_treatments_found_false(self):
+        result, *_ = self._invoke(["report", "boluses", "--tz", "UTC"], treatments=[])
+        assert result.exit_code == 0, result.exception
+        data = json.loads(result.output)
+        assert data["found"] is False
+        assert data["mean_units"] is None
+        assert any("unknown, not zero" in w for w in data["warnings"])
+
+    def test_days_below_one_rejected(self):
+        result, *_ = self._invoke(["report", "boluses", "--days", "0"])
+        assert result.exit_code in (1, 2)
+        assert "at least 1" in str(result.exception)
+
+    def test_top_range_rejected(self):
+        result, *_ = self._invoke(["report", "boluses", "--top", "0"])
+        assert result.exit_code != 0
+
+    def test_top_forwarded_and_largest_capped(self):
+        result, *_ = self._invoke(["report", "boluses", "--top", "1", "--tz", "UTC"])
+        assert result.exit_code == 0, result.exception
+        data = json.loads(result.output)
+        assert len(data["largest"]) == 1
+        assert data["largest"][0]["units"] == pytest.approx(6.0, abs=0.001)
+
+    def test_from_to_window_forwarded(self, tmp_path):
+        result, tx = self._invoke(
+            ["report", "boluses", "--from", "2026-06-01", "--to", "2026-06-02", "--tz", "UTC"]
+        )
+        assert result.exit_code == 0, result.exception
+        data = json.loads(result.output)
+        assert data["window_from"] == "2026-06-01T00:00:00.000Z"
+        assert data["window_to"] == "2026-06-03T00:00:00.000Z"

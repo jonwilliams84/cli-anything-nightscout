@@ -3917,7 +3917,7 @@ class TestProfileExport:
         assert env["records"] == recs
         assert env["exported_at"].endswith("Z")
         assert "T" in env["exported_at"]
-        assert env["version"] == "2.22.0"
+        assert env["version"] == "2.22.1"
 
     def test_export_is_read_only(self, isolated_home):
         posted = []
@@ -4243,7 +4243,7 @@ class TestProfileImportCommands:
         f = tmp_path / "p.json"
         env = {
             "kind": "cli-anything-nightscout profile export",
-            "version": "2.22.0",
+            "version": "2.22.1",
             "exported_at": "2026-11-07T00:00:00.000Z",
             "count": 1,
             "records": [TestCoerceProfileRecord._record()],

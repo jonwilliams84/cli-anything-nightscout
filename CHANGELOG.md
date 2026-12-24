@@ -4,6 +4,24 @@ All notable changes to `cli-anything-nightscout` are documented here.
 
 The project versions follow semver (MAJOR.MINOR.PATCH).
 
+## [2.22.1] — 2026-12-24
+
+- **Code-quality / security hygiene (no user-facing behaviour change).**
+  - Every `raise` inside an `except` block in `cli_anything/` now chains
+    with `raise ... from exc` (ruff B904), so tracebacks keep the original
+    `ValueError` / `JSONDecodeError` as `__cause__`; error messages shown
+    to users are unchanged.
+  - Removed two debug `print()` calls in `tests/test_full_e2e.py`
+    (`report day`, `report logbook`) that logged insulin dose values to
+    stdout; the assertions around them are untouched.
+  - Synced the two `SKILL.md` agent docs (`skills/` and the packaged
+    `cli_anything/nightscout/skills/` copy): the packaged copy was ahead —
+    it had the v2.17.0 `profile export`/`profile import` row and the
+    v2.18.0 `report compare` row (both verified against the code and
+    `NIGHTSCOUT.md`) — so the repo-root copy was brought up to match and
+    both are now byte-identical. A new test
+    (`tests/test_skill_docs_sync.py`) asserts they stay identical.
+
 ## [2.22.0] — 2026-12-20
 
 - **New command: `report boluses` — the bolus dose-set behavior report.**

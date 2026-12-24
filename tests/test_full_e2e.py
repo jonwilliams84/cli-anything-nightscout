@@ -3457,7 +3457,7 @@ class TestHistoryExportE2E:
         assert (tmp_path / (tmp_path / "entries-json.out")).exists()
         envelope = json.loads(out.read_text())
         assert envelope["kind"] == "cli-anything-nightscout entries export"
-        assert envelope["version"] == "2.22.0"
+        assert envelope["version"] == "2.22.1"
         assert envelope["count"] == 8
         assert envelope["truncated"] is False
         stamps = [r["date"] for r in envelope["records"]]

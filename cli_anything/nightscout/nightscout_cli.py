@@ -969,7 +969,7 @@ def treatments_add(
             conn=conn,
         )
     except ValueError as exc:
-        raise click.ClickException(str(exc))
+        raise click.ClickException(str(exc)) from exc
     _maybe_save_session(ctx, action="treatments.add", detail=event_type)
     _emit(ctx, res, human=f"posted treatment: {event_type}")
 
@@ -2533,12 +2533,12 @@ def _load_body(body_json: str | None, body_file: str | None) -> dict[str, Any]:
             with open(body_file, "r", encoding="utf-8") as f:
                 parsed = json.load(f)
         except json.JSONDecodeError as exc:
-            raise click.ClickException(f"{body_file} is not valid JSON: {exc}")
+            raise click.ClickException(f"{body_file} is not valid JSON: {exc}") from exc
     elif body_json:
         try:
             parsed = json.loads(body_json)
         except json.JSONDecodeError as exc:
-            raise click.ClickException(f"--body-json is not valid JSON: {exc}")
+            raise click.ClickException(f"--body-json is not valid JSON: {exc}") from exc
     else:
         raise click.ClickException("missing body — use --body-json '<JSON>' or --body-file <path>")
     if not isinstance(parsed, dict):
@@ -3827,7 +3827,7 @@ def _post_treatment(
     try:
         res = builder(conn=conn, **kwargs)
     except ValueError as exc:
-        raise click.ClickException(str(exc))
+        raise click.ClickException(str(exc)) from exc
     _maybe_save_session(ctx, action=action, detail=event_type)
     _emit(ctx, res, human=f"posted treatment: {event_type}")
 
@@ -4518,7 +4518,7 @@ def report_day(
             tz=tz,
         )
     except ValueError as exc:
-        raise click.ClickException(str(exc))
+        raise click.ClickException(str(exc)) from exc
 
     if include_basal:
         basal_res = _basal_report(
@@ -4835,7 +4835,7 @@ def report_logbook(
             high=high,
         )
     except ValueError as exc:
-        raise click.ClickException(str(exc))
+        raise click.ClickException(str(exc)) from exc
 
     if _is_json(ctx):
         _emit(ctx, res)
@@ -6323,7 +6323,7 @@ def report_meals(
             window_to=win_to.get("date_lte"),
         )
     except ValueError as exc:
-        raise click.ClickException(str(exc))
+        raise click.ClickException(str(exc)) from exc
 
     if _is_json(ctx):
         _emit(ctx, res)
@@ -6518,7 +6518,7 @@ def report_boluses(
             window_to=win_to.get("date_lte"),
         )
     except ValueError as exc:
-        raise click.ClickException(str(exc))
+        raise click.ClickException(str(exc)) from exc
 
     if _is_json(ctx):
         _emit(ctx, res)

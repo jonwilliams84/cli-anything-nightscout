@@ -1596,10 +1596,6 @@ class TestRefineCLISubprocess:
         assert data["insulin"]["carbs_g"] >= 42
         assert data["events_by_type"].get("Meal Bolus", 0) >= 1
         assert isinstance(data["bands"], dict)
-        print(
-            f"\n  day snapshot: {data['glucose'] and data['glucose'].get('count', 0)} readings, "
-            f"{data['insulin']['bolus_units']}U bolus"
-        )
 
     def test_report_day_human_output(self, server_url_and_secret, tmp_path):
         env = self._conn_env(server_url_and_secret, tmp_path)
@@ -1693,10 +1689,6 @@ class TestRefineCLISubprocess:
         assert sum(e.get("carbs_g", 0) for e in bolus) >= 55.0
         assert today["insulin"]["includes_basal"] is False
         assert data["window"]["totals"]["insulin_units"] >= 5.0
-        print(
-            f"\n  logbook today: {len(today['events'])} events, "
-            f"{data['window']['totals']['insulin_units']}U bolus"
-        )
 
     def test_report_logbook_human_output(self, server_url_and_secret, tmp_path):
         env = self._conn_env(server_url_and_secret, tmp_path)

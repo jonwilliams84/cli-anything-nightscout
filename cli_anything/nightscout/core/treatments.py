@@ -487,8 +487,8 @@ def _require_non_negative(value: Any, name: str) -> float:
     """Coerce ``value`` to float and reject negatives / non-numerics."""
     try:
         num = float(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{name} must be a number (got {value!r})")
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a number (got {value!r})") from exc
     if num != num:  # NaN
         raise ValueError(f"{name} must be a number (got NaN)")
     if num < 0:

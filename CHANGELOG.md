@@ -4,7 +4,7 @@ All notable changes to `cli-anything-nightscout` are documented here.
 
 The project versions follow semver (MAJOR.MINOR.PATCH).
 
-## [Unreleased]
+## [2.22.1] — 2026-12-24
 
 - **Code-quality / security hygiene (no user-facing behaviour change).**
   - Every `raise` inside an `except` block in `cli_anything/` now chains

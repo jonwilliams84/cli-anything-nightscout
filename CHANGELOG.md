@@ -4,6 +4,27 @@ All notable changes to `cli-anything-nightscout` are documented here.
 
 The project versions follow semver (MAJOR.MINOR.PATCH).
 
+## [2.22.2] — 2026-12-29
+
+**Test-suite fix patch release. No CLI behaviour or command changes.**
+
+- **Fixed the `report meals` E2E tests that broke the main branch's
+  security-scan build (2026-12-28 run).** The shared E2E stand-in server is
+  seeded once per test module, and `TestReportCompareE2E` writes its
+  baseline Meal Bolus (60 g) on the fixed date 2026-07-01 while
+  `TestMealsE2E` seeds its meal on the rolling date `today − 180 days`.
+  Whenever a suite run lands on 2026-12-28 (and once a year around it) the
+  two windows overlap, the meal report correctly finds two eating events in
+  that day and `test_report_meals_clusters_and_outcomes` /
+  `test_report_meals_workflow_with_data_quality` failed with
+  `meal_count == 2`. The meals fixture now walks back day by day to a date
+  with no carb-bearing treatment already stored before seeding, so the
+  seeded split meal is always the only one in its window. No assertion was
+  weakened, skipped or removed — the tests still assert the same clustering
+  and outcome behaviour.
+- **Version strings synced to 2.22.2** in `nightscout_cli.py` (`VERSION`),
+  the export-envelope tests and the profile-export test.
+
 ## [2.22.1] — 2026-12-24
 
 - **Code-quality / security hygiene (no user-facing behaviour change).**

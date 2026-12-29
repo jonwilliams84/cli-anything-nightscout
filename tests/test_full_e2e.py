@@ -3457,7 +3457,7 @@ class TestHistoryExportE2E:
         assert (tmp_path / (tmp_path / "entries-json.out")).exists()
         envelope = json.loads(out.read_text())
         assert envelope["kind"] == "cli-anything-nightscout entries export"
-        assert envelope["version"] == "2.22.1"
+        assert envelope["version"] == "2.22.2"
         assert envelope["count"] == 8
         assert envelope["truncated"] is False
         stamps = [r["date"] for r in envelope["records"]]
@@ -3672,6 +3672,31 @@ class TestMealsE2E:
         meal_start = datetime.now(timezone.utc).replace(
             hour=18, minute=0, second=0, microsecond=0
         ) - timedelta(days=cls.DAYS_AGO)
+        # The stand-in server is shared by every E2E class in this module and
+        # some of them seed carb-bearing treatments on FIXED dates (e.g.
+        # `report compare` writes its baseline Meal Bolus to 2026-07-01). The
+        # rolling now-180d day lands exactly on such a fixed date once a year
+        # (seen live on 2026-12-28: the meal report then finds compare's 60 g
+        # bolus plus the seeded split meal — meal_count 2 instead of 1), so
+        # walk back day by day to a date with no carb treatment stored yet
+        # and seed there.
+        stored = backend.get(
+            "/treatments.json",
+            base_url=url,
+            version="v1",
+            api_secret=secret,
+            token="",
+            params={"count": 100000},
+        )
+        busy_dates = {
+            (t.get("created_at") or "")[:10]
+            for t in (stored if isinstance(stored, list) else [])
+            if isinstance(t, dict) and t.get("carbs")
+        }
+        for _ in range(31):
+            if meal_start.strftime("%Y-%m-%d") not in busy_dates:
+                break
+            meal_start -= timedelta(days=1)
         entries = []
         for i in range(3 * 12):  # 90 min before -> 2 h after meal start
             ts = meal_start - timedelta(minutes=45) + timedelta(minutes=5 * i)
